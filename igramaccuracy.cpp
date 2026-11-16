@@ -744,6 +744,40 @@ std::vector<Check> qualityChecks(const AccuracyResult &r){
         }
         c.push_back(k);
     }
+
+    // Uncertainty of the series against the Strehl criterion (the same one the
+    // verdict at the top uses) - shown as a row, so that a red verdict always
+    // has a red item to point at.  Goes first: it is the main criterion.
+    {
+        const Usability u = usability(r);
+        // Term that contributes most to the uncertainty.
+        int top = -1;
+        double topShare = 0., total = 0.;
+        for (size_t i = 0; i < r.terms.size() && i < 7; ++i){
+            const double v = r.terms[i].se * r.terms[i].se * kTermRms2[i];
+            total += v;
+            if (v > topShare){ topShare = v; top = int(i); }
+        }
+        Check k;
+        k.what = "Uncertainty of the series (2&sigma;)";
+        k.value = QString("%1 nm rms = &lambda;/%2 at 550 nm<br>up to %3 of Strehl")
+                  .arg(nm(u.unc)).arg(nm(kStrehlLambda / std::max(u.unc, 1e-6), 0)).arg(nm(u.loss, 3));
+        k.level = u.level;
+        QString lead;
+        if (top >= 0 && total > 0.)
+            lead = QString(" Largest contribution: %1 (%2% of the variance).")
+                   .arg(r.terms[top].name.toHtmlEscaped()).arg(nm(100. * topShare / total, 0));
+        if (u.level == Good)
+            k.hint = "Small enough: this direction will not spoil the rotation test." + lead;
+        else if (u.level == Watch)
+            k.hint = "Usable, but a weak direction (0.02-0.05 of Strehl)." + lead +
+                     " More shots, or steadier air, bring it down.";
+        else
+            k.hint = "Above 0.05 of Strehl: this direction alone would make the rotation test unreliable." + lead +
+                     " Delete far-out shots if there are any, otherwise take the series again in steadier air "
+                     "(the uncertainty falls with the square root of the number of independent shots).";
+        c.insert(c.begin(), k);
+    }
     return c;
 }
 
@@ -888,6 +922,14 @@ QString accuracyReportHtml(const AccuracyResult &r, const QString &title){
           "std. error up to about 11 nm per term.",
           "BORDERLINE: 0.02-0.05 (12-20 nm rms) - usable, but a weak direction. NO: above 0.05 - delete far-out "
           "shots (the report says if that is enough) or take the series again.");
+    guide("Uncertainty of the series (2&sigma;)",
+          "The same figure as in the verdict, shown as a row of the checks: the std. errors of astigmatism, coma, "
+          "trefoil and spherical combined into one rms wavefront value (2&sigma;) and the Strehl ratio at 550 nm "
+          "it could cost. The hint names the term that contributes most. If this row is PROBLEM, the red verdict "
+          "at the top comes from it, even when all other rows are OK.",
+          "OK: up to 0.02 of Strehl (about 12 nm rms).",
+          "CHECK: 0.02-0.05. PROBLEM: above 0.05 (about 20 nm rms) - delete far-out shots or take the series "
+          "again; the uncertainty falls with the square root of the number of independent shots.");
     guide("Attention",
           "Problems found automatically: far-out shots, gaps in the fringe directions, correlated shots.",
           "Empty.",
