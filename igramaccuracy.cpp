@@ -307,32 +307,31 @@ AccuracyResult computeIgramAccuracy(const QList<wavefront *> &wfs){
     // Second test, on the RMS of each shot itself: the model residual above is
     // dominated by noise and high orders, so a jump of the wave front RMS (air
     // disturbance, a bad analysis) can stay below 2.5 x the median residual.
-    // Here the RMS of the shot (piston, tilt, focus out, the median spherical
-    // out = the null) is judged against the other shots with median and MAD,
-    // which a single bad shot cannot shift.  Only the high side counts.
-    std::vector<double> shotRms(N, 0.), shotZ(N, 0.);
-    {
-        std::vector<double> sph(N);
-        for (int i = 0; i < N; ++i)
-            sph[i] = Z.at<double>(i, 8);
-        const double medSph = median(sph);
-        cv::Mat b8 = B.col(8);
+    // Here the RMS is the one the Stats plot shows: the working surface of the
+    // wave front (the Zernike terms switched off in the program are out, null
+    // applied) inside its mask.  It is judged against the median of all the
+    // shots, which a few bad shots cannot move, so there is no creeping of the
+    // limit from round to round.  Only the high side counts.
+    std::vector<double> shotRms(N, 0.), shotRatio(N, 0.);
+    bool haveRms = (N >= 6);
+    if (haveRms){
         for (int i = 0; i < N; ++i){
-            cv::Mat w = W.row(i).t() - b8 * medSph;
-            shotRms[i] = sqrt(w.dot(w) / P);
-        }
-        if (N >= 6){
-            const double m = median(shotRms);
-            std::vector<double> ad(N);
-            for (int i = 0; i < N; ++i)
-                ad[i] = fabs(shotRms[i] - m);
-            // Floor on the MAD: very evenly good shots must not make a 3 % wobble look far out.
-            const double mad = std::max(median(ad), 0.03 * m);
-            for (int i = 0; i < N; ++i)
-                shotZ[i] = mad > 0. ? 0.6745 * (shotRms[i] - m) / mad : 0.;
+            const wavefront *wf = wfs[i];
+            const cv::Mat &mk = (wf->workMask.size() == wf->workData.size()) ? wf->workMask : wf->mask;
+            if (wf->workData.empty() || mk.size() != wf->workData.size()){
+                haveRms = false;
+                break;
+            }
+            cv::Scalar mean, sd;
+            cv::meanStdDev(wf->workData, mean, sd, mk);
+            const double lam = wf->lambda > 0. ? wf->lambda : res.lambdaNm;
+            shotRms[i] = sd.val[0] * lam;
         }
     }
-    const double medRms = median(shotRms);
+    const double medRms = haveRms ? median(shotRms) : 0.;
+    if (haveRms && medRms > 0.)
+        for (int i = 0; i < N; ++i)
+            shotRatio[i] = shotRms[i] / medRms;
 
     // Shots.
     const double med = median(rms);
@@ -345,17 +344,16 @@ AccuracyResult computeIgramAccuracy(const QList<wavefront *> &wfs){
         s.ratio = med > 0. ? rms[i] / med : 0.;
         const int residFlag = s.ratio >= 2.5 ? 2 : (s.ratio > 1.5 ? 1 : 0);
         s.rmsNm = shotRms[i];
-        s.rmsZ = shotZ[i];
-        // Also at least 25 % (15 %) above the median RMS, so that a tiny MAD alone never decides.
-        s.rmsFlag = (shotZ[i] >= 3.5 && shotRms[i] > 1.25 * medRms) ? 2
-                  : (shotZ[i] >= 2.5 && shotRms[i] > 1.15 * medRms) ? 1 : 0;
+        s.rmsRatio = shotRatio[i];
+        // 1.5 x the median RMS or more: far out; 1.25 x or more: deviating
+        s.rmsFlag = shotRatio[i] >= 1.5 ? 2 : (shotRatio[i] >= 1.25 ? 1 : 0);
         s.flag = std::max(residFlag, s.rmsFlag);
         for (int k = 0; k < NZ; ++k)
             s.z[k] = Z.at<double>(i, k);
         res.shots.push_back(s);
         if (s.flag == 2){
             if (s.rmsFlag == 2)
-                res.warnings << QObject::tr("%1 is far out: its RMS is %2 nm, the others about %3 nm - delete it "
+                res.warnings << QObject::tr("%1 is far out: its RMS is %2 nm, the typical shot %3 nm - delete it "
                                             "from the wave front list and run Average and Accuracy again without it.")
                                 .arg(s.name).arg(s.rmsNm, 0, 'f', 0).arg(medRms, 0, 'f', 0);
             else
@@ -649,8 +647,8 @@ std::vector<Check> qualityChecks(const AccuracyResult &r){
         int dev = 0;
         for (const AccuracyShot &s : r.shots){
             if (s.flag == 2 && s.rmsFlag == 2)
-                far << QString("%1 (%2&deg;, RMS %3 nm, z %4)").arg(s.name.toHtmlEscaped()).arg(nm(s.tiltDeg, 0))
-                           .arg(nm(s.rmsNm, 0)).arg(nm(s.rmsZ, 1));
+                far << QString("%1 (%2&deg;, RMS %3 nm, %4&times;)").arg(s.name.toHtmlEscaped()).arg(nm(s.tiltDeg, 0))
+                           .arg(nm(s.rmsNm, 0)).arg(nm(s.rmsRatio, 2));
             else if (s.flag == 2)
                 far << QString("%1 (%2&deg;, %3&times;)").arg(s.name.toHtmlEscaped()).arg(nm(s.tiltDeg, 0)).arg(nm(s.ratio, 1));
             else if (s.flag == 1)
@@ -933,7 +931,7 @@ QString accuracyReportHtml(const AccuracyResult &r, const QString &title){
 
     h += "<h3>Shots</h3><table border='1' cellspacing='0' cellpadding='3'>";
     h += "<tr><th>#</th><th>Wave front</th><th>Fringe dir.</th><th>Tilt, waves</th><th>Deviation, nm</th>"
-         "<th>&times; median</th><th>RMS, nm</th><th>RMS z</th><th></th><th>Astig X</th><th>Astig Y</th>"
+         "<th>&times; median</th><th>RMS, nm</th><th>RMS &times; median</th><th></th><th>Astig X</th><th>Astig Y</th>"
          "<th>Spherical</th></tr>";
     for (size_t i = 0; i < r.shots.size(); ++i){
         const AccuracyShot &s = r.shots[i];
@@ -946,15 +944,15 @@ QString accuracyReportHtml(const AccuracyResult &r, const QString &title){
              .arg(i + 1).arg(s.name.toHtmlEscaped()).arg(nm(s.tiltDeg, 0)).arg(nm(s.tiltWaves))
              .arg(nm(s.residualNm)).arg(nm(s.ratio, 2)).arg(flag)
              .arg(nm(s.z[4])).arg(nm(s.z[5])).arg(nm(s.z[8]))
-             .arg(nm(s.rmsNm, 0)).arg(nm(s.rmsZ, 1));
+             .arg(nm(s.rmsNm, 0)).arg(nm(s.rmsRatio, 2));
     }
     h += "</table>";
     h += "<p>Deviation is what is left of each shot after the average and the error that turns with the fringes. "
          "Deviating: over 1.5&times; the median. Far out: 2.5&times; or more - delete it from the analysis. "
-         "RMS is the wave front RMS of the shot itself (piston, tilt, focus and the typical spherical removed); "
-         "RMS z compares it with the other shots (median and MAD): 2.5 or more is deviating, 3.5 or more is far "
-         "out, when it is also at least 15 % / 25 % above the median RMS. A shot is marked by the worse of the "
-         "two tests. No shot is left out of the average automatically.</p>";
+         "RMS is the wave front RMS of the shot as the Stats plot shows it (the Zernike terms switched off in "
+         "the program are out); RMS &times; median compares it with the median of the series: 1.25&times; or "
+         "more is deviating, 1.5&times; or more is far out. A shot is marked by the worse of the two tests. "
+         "No shot is left out of the average automatically.</p>";
 
     // Reading guide.
     h += "<h3>How to read this report</h3>";
