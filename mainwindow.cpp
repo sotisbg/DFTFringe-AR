@@ -1767,10 +1767,56 @@ void MainWindow::on_actionAbracadabra_triggered()
         return false;
     };
 
-    // 1. the folder of the current mirror = the folder that was opened last (lastPath).  If that is
-    //    itself a folder of interferograms (a number or today's date), the mirror folder is its parent.
-    QString mirrorPath = QDir::cleanPath(settings.value("lastPath").toString());
-    if (!mirrorPath.isEmpty() && mirrorPath != "." && isIgramFolderName(QFileInfo(mirrorPath).fileName())){
+    // images of a folder, in natural order (IMG_999 before IMG_1000)
+    auto listIgrams = [](const QString &dirPath){
+        QStringList res;
+        const QStringList ext = {"jpg", "jpeg", "png", "bmp", "tif", "tiff"};
+        const QFileInfoList files = QDir(dirPath).entryInfoList(QDir::Files);
+        for (const QFileInfo &fi : files)
+            if (ext.contains(fi.suffix().toLower()) || RawImage::isRawFile(fi.absoluteFilePath()))
+                res << fi.absoluteFilePath();
+        QCollator collator;
+        collator.setNumericMode(true);
+        collator.setCaseSensitivity(Qt::CaseInsensitive);
+        std::sort(res.begin(), res.end(), [&collator](const QString &a, const QString &b){
+            return collator.compare(QFileInfo(a).fileName(), QFileInfo(b).fileName()) < 0;
+        });
+        return res;
+    };
+
+    // 1. the folder just worked in: the folder of the interferogram the current wave front was made
+    //    from, else the folder that was opened last (lastPath).  If interferograms lie directly in it,
+    //    it IS the folder to process and the mirror folder is its parent (so a numbered folder such as
+    //    "105" is no longer taken for the mirror folder's neighbour).  Otherwise it is the mirror folder
+    //    and today's folder is looked for in it.
+    QString startPath;
+    {
+        SurfaceManager *sm = m_surfaceManager;
+        if (sm->m_currentNdx >= 0 && sm->m_currentNdx < sm->m_wavefronts.size()){
+            wavefront *cw = sm->m_wavefronts[sm->m_currentNdx];
+            if (cw->m_origin == WavefrontOrigin::Igram)
+                startPath = cw->sourceFolder;
+        }
+    }
+    if (startPath.isEmpty())
+        startPath = settings.value("lastPath").toString();
+    QString mirrorPath = QDir::cleanPath(startPath);
+    QFileInfo dateDir;
+    bool haveDate = false, dateIsToday = false;
+    bool known = false;        // the folder with the interferograms was found directly
+    bool inPlace = false;      // ... and it keeps its name (it is a number already)
+    bool ownNumber = false;    // ... and its number is its name
+    if (!mirrorPath.isEmpty() && mirrorPath != "." && QDir(mirrorPath).exists() &&
+        !listIgrams(mirrorPath).isEmpty()){
+        dateDir = QFileInfo(mirrorPath);
+        haveDate = known = true;
+        ownNumber = digitsOnly.match(dateDir.fileName()).hasMatch();
+        inPlace = ownNumber;       // a date folder (any date) gets the next number, as before
+        QDir up(mirrorPath);
+        if (up.cdUp())
+            mirrorPath = up.absolutePath();
+    }
+    else if (!mirrorPath.isEmpty() && mirrorPath != "." && isIgramFolderName(QFileInfo(mirrorPath).fileName())){
         QDir up(mirrorPath);
         if (up.cdUp())
             mirrorPath = up.absolutePath();
@@ -1783,8 +1829,6 @@ void MainWindow::on_actionAbracadabra_triggered()
 
     // 2. numbered sub folders and today's folder
     int maxNum = -1;
-    QFileInfo dateDir;
-    bool haveDate = false, dateIsToday = false;
     auto created = [](const QFileInfo &fi){
         return fi.birthTime().isValid() ? fi.birthTime() : fi.lastModified();
     };
@@ -1794,6 +1838,8 @@ void MainWindow::on_actionAbracadabra_triggered()
             maxNum = qMax(maxNum, fi.fileName().toInt());
             continue;
         }
+        if (known)
+            continue;      // the folder is already chosen, only the numbers matter
         QString digits = fi.fileName();
         digits.remove(QRegularExpression("\\D"));
         bool isToday = false;
@@ -1814,38 +1860,27 @@ void MainWindow::on_actionAbracadabra_triggered()
                              QDir::toNativeSeparators(mirrorPath));
         return;
     }
-    const int number = maxNum < 0 ? 0 : maxNum + 1;
+    const int number = ownNumber ? dateDir.fileName().toInt() : (maxNum < 0 ? 0 : maxNum + 1);
     const QString numberText = QString::number(number);
-
-    // images of a folder, in natural order (IMG_999 before IMG_1000)
-    auto listIgrams = [](const QString &dirPath){
-        QStringList res;
-        const QStringList ext = {"jpg", "jpeg", "png", "bmp", "tif", "tiff"};
-        const QFileInfoList files = QDir(dirPath).entryInfoList(QDir::Files);
-        for (const QFileInfo &fi : files)
-            if (ext.contains(fi.suffix().toLower()) || RawImage::isRawFile(fi.absoluteFilePath()))
-                res << fi.absoluteFilePath();
-        QCollator collator;
-        collator.setNumericMode(true);
-        collator.setCaseSensitivity(Qt::CaseInsensitive);
-        std::sort(res.begin(), res.end(), [&collator](const QString &a, const QString &b){
-            return collator.compare(QFileInfo(a).fileName(), QFileInfo(b).fileName()) < 0;
-        });
-        return res;
-    };
     if (listIgrams(dateDir.absoluteFilePath()).isEmpty()){
         QMessageBox::warning(this, title, "There are no interferograms in\n" +
                              QDir::toNativeSeparators(dateDir.absoluteFilePath()));
         return;
     }
+    // a record of this number is already there (the folder keeps its number): do not overwrite it unasked
+    if (ownNumber && QFileInfo::exists(mirrorDir.filePath("0" + numberText + ".wft")) &&
+        QMessageBox::question(this, title,
+            QString("The record 0%1.wft already exists in\n%2\n\nReplace it?").arg(numberText,
+                QDir::toNativeSeparators(mirrorDir.absolutePath()))) != QMessageBox::Yes)
+        return;
 
-    // 3. rename
-    if (!mirrorDir.rename(dateDir.fileName(), numberText)){
+    // 3. rename (not when the folder already has its number or is not named as a date)
+    if (!inPlace && !mirrorDir.rename(dateDir.fileName(), numberText)){
         QMessageBox::warning(this, title, QString("Could not rename \"%1\" to \"%2\". Is the folder open in another program?")
                              .arg(dateDir.fileName(), numberText));
         return;
     }
-    const QString igramDir = mirrorDir.filePath(numberText);
+    const QString igramDir = inPlace ? dateDir.absoluteFilePath() : mirrorDir.filePath(numberText);
     const QStringList igrams = listIgrams(igramDir);
 
     // wait until the surfaces are made and the surface tools are enabled again
