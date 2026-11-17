@@ -20,6 +20,9 @@ struct AccuracyShot {
     double residualNm = 0.;   // RMS of this shot after the model, nm wavefront
     double ratio = 0.;        // residual / median residual
     int flag = 0;             // 0 ok, 1 deviating, 2 far out
+    double rmsNm = 0.;        // RMS of this shot (piston/tilt/focus and the median spherical removed), nm
+    double rmsZ = 0.;         // robust z score of rmsNm against the other shots (median, MAD)
+    int rmsFlag = 0;          // flag from the RMS test alone (0, 1, 2); flag is the worse of both tests
     double z[11] = {0};       // Zernike terms 0..10 of this shot, nm wavefront
 };
 
