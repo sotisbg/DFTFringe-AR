@@ -142,6 +142,8 @@ void ZernikeSmoothingDlg::on_createWaveFront_clicked()
         m_sm->m_wavefronts.back()->rotationNoise = m_wf.rotationNoise;
         m_sm->m_wavefronts.back()->rotationNoise.smoothOrder = m_maxOrder;
     }
+    // how the surface was obtained does not change by smoothing it
+    m_sm->m_wavefronts.back()->standInfo = m_wf.standInfo;
 
     if (ui->showResidual->isChecked()){
         m_sm->subtract(&m_wf, m_sm->m_wavefronts.back(), false);

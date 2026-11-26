@@ -60,5 +60,6 @@ wavefront::wavefront( const wavefront &wf):
     wasSmoothed(wf.wasSmoothed),
     useSANull(wf.useSANull),
     m_manuallyInverted(wf.m_manuallyInverted),
-    rotationNoise(wf.rotationNoise)
+    rotationNoise(wf.rotationNoise),
+    standInfo(wf.standInfo)
 {}

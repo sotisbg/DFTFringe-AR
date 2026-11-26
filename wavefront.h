@@ -21,6 +21,7 @@
 #include "Circleoutline.h"
 #include <QPointF>
 #include <QString>
+#include <QStringList>
 
 enum class WavefrontOrigin : std::uint8_t {
     Unknown = 0,
@@ -99,6 +100,11 @@ class wavefront { public:
     bool useSANull;
     bool m_manuallyInverted; // true if user inverted this wavefront
     RotationNoise rotationNoise;
+    // Test stand removal record (rotation angles, input files, stand astig
+    // of phase 2, least squares fit), as ready made "ARStand ..." footer
+    // lines - see docs/wft-stand-info.md.  Filled by computeStandAstig(),
+    // written to and read back from the .wft footer unchanged.
+    QStringList standInfo;
     QString sourceFolder;   // folder of the interferogram or .wft it came from (not saved)
 };
 

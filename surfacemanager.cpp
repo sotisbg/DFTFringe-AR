@@ -22,6 +22,8 @@
 #include <QWidget>
 #include <opencv2/opencv.hpp>
 #include <QtWidgets/QMessageBox>
+#include <QDateTime>
+#include <QDir>
 #include <QDebug>
 #include "mainwindow.h"
 #include "zernikeprocess.h"
@@ -1072,6 +1074,11 @@ void SurfaceManager::writeWavefront(const QString &fname, wavefront *wf, bool sa
             file << std::endl;
         }
 
+        // Test stand removal record ("ARStand ..." lines, docs/wft-stand-info.md).
+        // Also before the outline; old readers skip lines they do not know.
+        for (const QString &s : wf->standInfo)
+            file << s.toUtf8().constData() << std::endl;
+
         file << "outside ellipse " <<
                        wf->m_outside.m_center.x()
              << " " << wf->m_outside.m_center.y()
@@ -1412,6 +1419,11 @@ wavefront * SurfaceManager::readWaveFront(const QString &fileName){
             }
             if (l.startsWith("Do Not use null") || l.startsWith("nulled") ){
                 wf->useSANull = false;
+            }
+            if (l.startsWith("ARStand ")){
+                // kept as is so that saving the wavefront again keeps it
+                wf->standInfo << QString::fromUtf8(line.c_str()).trimmed();
+                continue;
             }
             if (l.startsWith("rotation_noise")){
                 QStringList sl = l.split(" ", Qt::SkipEmptyParts);
@@ -2041,6 +2053,7 @@ void SurfaceManager::average(QList<wavefront *> wfList){
     wavefront *wf = new wavefront();
     *wf = *wfList[sizes[maxkey][0]];// copy in all the parameters (e.g. m_inside, lambda, diameter) from first wavefront to average
     wf->rotationNoise = RotationNoise();   // belonged to the first input, not to the average
+    wf->standInfo.clear();
     wf->data = sum.clone();
     wf->mask = mask;
     wf->workMask = mask.clone();
@@ -2065,6 +2078,7 @@ void SurfaceManager::average(QList<wavefront *> wfList){
 #include "averagewavefrontfilesdlg.h"
 void SurfaceManager::averageComplete(wavefront *wf){
     wf->rotationNoise = RotationNoise();   // read from the first file, not true of the average
+    wf->standInfo.clear();
     wf->workMask = wf->mask.clone();
     m_wavefronts << wf;
     wf->wasSmoothed = false;
@@ -2140,6 +2154,7 @@ void SurfaceManager::rotateThese(double angle, QList<int> list){
         QString newName = QString("%1_%2%3.wft").arg(l[0]).arg((angle >= 0) ? "CW":"CCW").arg(fabs(angle), 5, 'f', 1, QLatin1Char('0')); // clazy:exclude=qstring-arg
         wavefront *wf = new wavefront();
         *wf = *oldWf; // copy everything to new wavefront including basic things like diameter,wavelength,origin
+        wf->standInfo.clear();   // its mirror terms are in the frame before rotating
         //emit nameChanged(wf->name, newName);
 
         wf->name = newName;
@@ -2213,6 +2228,7 @@ void SurfaceManager::subtract(wavefront *wf1, wavefront *wf2, bool use_null){
     wavefront *resultwf = new wavefront;
     *resultwf = *wf1;
     resultwf->rotationNoise = RotationNoise();   // the difference has a noise of its own
+    resultwf->standInfo.clear();
     resultwf->data = result.clone();
     resultwf->mask = mask.clone();
     resultwf->workMask = mask.clone();
@@ -2446,7 +2462,8 @@ static void renderPlot(QwtPlotRenderer &renderer, ContourPlot *p,
     p->m_suspendAspect = false;
 }
 
-textres SurfaceManager::Phase2(QList<rotationDef *> list, QList<wavefront *> inputs, int avgNdx , int Width, QPrinter &printer){
+textres SurfaceManager::Phase2(QList<rotationDef *> list, QList<wavefront *> inputs, int avgNdx , int Width, QPrinter &printer,
+                               QStringList *standLines){
     QTextEdit *editor = new QTextEdit;
 
     QTextDocument *doc = editor->document();
@@ -2459,6 +2476,7 @@ textres SurfaceManager::Phase2(QList<rotationDef *> list, QList<wavefront *> inp
     cv::Mat standastig = cv::Mat::zeros(list.size(), 1, numType);
     QVector<cv::Mat> standwfs;
     QVector<double> astigMag;
+    std::vector<double> standComaX, standComaY;   // for the ARStand footer lines
 
     int Height = Width;
 
@@ -2501,6 +2519,10 @@ textres SurfaceManager::Phase2(QList<rotationDef *> list, QList<wavefront *> inp
         double mag = sqrt(xa * xa + ya * ya);
         standastig.at<double>(i,0) = mag;
         astigMag.push_back(sqrt(mag));
+        if (m_wavefronts[ndx]->InputZerns.size() > 7){
+            standComaX.push_back(m_wavefronts[ndx]->InputZerns[6]);
+            standComaY.push_back(m_wavefronts[ndx]->InputZerns[7]);
+        }
         QVector<int> zernsToUse;
         zernsToUse << 4 << 5;
         for (int ii = 9; ii < Z_TERMS; ++ii)
@@ -2569,6 +2591,40 @@ textres SurfaceManager::Phase2(QList<rotationDef *> list, QList<wavefront *> inp
     cv::meanStdDev(standastig,standMean,standStd);
     cv::meanStdDev(standxastig,standXMean,standXStd);
     cv::meanStdDev(standyastig,standYMean,standyStd);
+
+    // The same numbers for the .wft footer (docs/wft-stand-info.md), waves on
+    // the wavefront like the table below.  STD is the population one
+    // (cv::meanStdDev), as in the report.
+    if (standLines){
+        auto num = [](double v){ return QString::number(v, 'f', 6); };
+        const bool haveComa = (int)standComaX.size() == list.size();
+        double cxm = 0., cym = 0., cxs = 0., cys = 0.;
+        if (haveComa && !standComaX.empty()){
+            for (size_t i = 0; i < standComaX.size(); ++i){ cxm += standComaX[i]; cym += standComaY[i]; }
+            cxm /= standComaX.size(); cym /= standComaY.size();
+            for (size_t i = 0; i < standComaX.size(); ++i){
+                cxs += (standComaX[i] - cxm) * (standComaX[i] - cxm);
+                cys += (standComaY[i] - cym) * (standComaY[i] - cym);
+            }
+            cxs = sqrt(cxs / standComaX.size()); cys = sqrt(cys / standComaY.size());
+        }
+        for (int i = 0; i < list.size(); ++i){
+            *standLines << QString("ARStand phase2_stand %1 %2 %3 %4 %5")
+                           .arg(num(list[i]->angle))
+                           .arg(num(standxastig.at<double>(i,0))).arg(num(standyastig.at<double>(i,0)))
+                           .arg(haveComa ? num(standComaX[i]) : QString("nan"))
+                           .arg(haveComa ? num(standComaY[i]) : QString("nan"));
+        }
+        *standLines << QString("ARStand phase2_stand_mean %1 %2 %3 %4")
+                       .arg(num(standXMean[0])).arg(num(standYMean[0]))
+                       .arg(haveComa ? num(cxm) : QString("nan")).arg(haveComa ? num(cym) : QString("nan"));
+        *standLines << QString("ARStand phase2_stand_std %1 %2 %3 %4 %5")
+                       .arg(num(standXStd[0])).arg(num(standyStd[0]))
+                       .arg(haveComa ? num(cxs) : QString("nan")).arg(haveComa ? num(cys) : QString("nan"))
+                       .arg(num(standStd[0]));
+        *standLines << QString("ARStand phase2_circle %1 %2 %3")
+                       .arg(num(fittedcircle.a)).arg(num(fittedcircle.b)).arg(num(fittedcircle.r));
+    }
 
     double ymin,standymin, ymax,standymax;
     double xmax,standxmax, xmin,standxmin;
@@ -3601,7 +3657,60 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
 
     wizPage->m_log->setText("computing stand astigs");
     QApplication::processEvents();
-    textres page3res = Phase2(list, inputs, avgNdx, Width, printer);
+    QStringList phase2Lines;
+    textres page3res = Phase2(list, inputs, avgNdx, Width, printer, &phase2Lines);
+
+    // ---- record of this processing in the .wft footer ---------------------
+    // "ARStand <key> <values>" lines, format in docs/wft-stand-info.md.  Read
+    // by AR Figuring; DFTFringe itself only carries them along.  Set after
+    // Phase2() because it rotates the average and rotating clears them.
+    {
+        auto num = [](double v){ return QString::number(v, 'f', 6); };
+        QStringList info;
+        info << "ARStand version 1";
+        info << QString("ARStand program DFTFringe-AR %1").arg(QString(APP_VERSION));
+        info << "ARStand date " + QDateTime::currentDateTime().toString("yyyy-MM-dd'T'HH:mm:ss");
+        info << "ARStand units waves";
+        QString angles = QString("ARStand rotations %1").arg(list.size());
+        for (int i = 0; i < list.size(); ++i)
+            angles += " " + num(list[i]->angle);
+        info << angles;
+        for (int i = 0; i < list.size(); ++i)
+            info << QString("ARStand file %1 %2").arg(num(list[i]->angle)).arg(QDir::toNativeSeparators(list[i]->fname));
+        for (int i = 0; i < list.size(); ++i){
+            const std::vector<double> &z = inputs[i]->InputZerns;
+            if (z.size() > 7)
+                info << QString("ARStand input %1 %2 %3 %4 %5").arg(num(list[i]->angle))
+                        .arg(num(z[4])).arg(num(z[5])).arg(num(z[6])).arg(num(z[7]));
+        }
+        info << phase2Lines;
+        if (sfit.valid){
+            info << QString("ARStand fit_sigma %1 %2").arg(sfit.n).arg(num(sfit.sigma));
+            for (size_t k = 0; k < sfit.orders.size(); ++k){
+                const StandFitOrder &o = sfit.orders[k];
+                const char *nm = (o.cosNdx == 4) ? "astig" : (o.cosNdx == 6) ? "coma"
+                               : (o.cosNdx == 9) ? "trefoil" : nullptr;
+                if (!nm)
+                    continue;
+                const double se = (o.cosNdx < (int)sfit.mirrorSE.size()) ? sfit.mirrorSE[o.cosNdx] : 0.;
+                info << QString("ARStand fit_%1 %2 %3 %4 %5 %6 %7 %8")
+                        .arg(QString(nm)).arg(o.separable ? 1 : 0).arg(QString::number(o.balance, 'f', 3))
+                        .arg(num(o.standX)).arg(num(o.standY))
+                        .arg(num(o.mirrorX)).arg(num(o.mirrorY)).arg(num(se));
+            }
+            for (int i = 0; i < sfit.n && i < list.size() && i < (int)sfit.residual.size()
+                            && i < (int)sfit.residualAstig.size(); ++i)
+                info << QString("ARStand fit_residual %1 %2 %3").arg(num(list[i]->angle))
+                        .arg(num(sfit.residual[i])).arg(num(sfit.residualAstig[i]));
+        }
+        else
+            info << "ARStand fit_sigma 0 nan";
+        const std::vector<double> &r = m_standRemoved->InputZerns;
+        if (r.size() > 7)
+            info << QString("ARStand result %1 %2 %3 %4")
+                    .arg(num(r[4])).arg(num(r[5])).arg(num(r[6])).arg(num(r[7]));
+        m_standRemoved->standInfo = info;
+    }
     // ---- report of the least squares separation -------------------------
     QTextEdit *pageFit = new QTextEdit;
     pageFit->resize(600,800);
