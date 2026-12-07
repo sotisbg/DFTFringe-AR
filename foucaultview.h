@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <opencv2/opencv.hpp>
 #include "surfacemanager.h"
+class QSlider;
 
 // Enum to specify which optical test to simulate
 enum class OpticalTestType {
@@ -20,8 +21,8 @@ enum class GridMode { None, Inches, Millimeters, Percentage };
 
 // Parameter container so this can be called without needing the UI pointers
 struct OpticalTestSettings {
-    double rocOffset = 0.0;
-    double ronchiX = 1.0;
+    double rocOffset = 0.0;      // Foucault offset (inch or mm, see useMM)
+    double ronchiOffset = 0.0;   // Ronchi offset, set on its own (same units)
     double lpi = 100.0;
     double gamma = 1.0;
     double slitWidth = 0.001;
@@ -87,8 +88,10 @@ private slots:
     void saveFoucaultImage();
     void showGrid();
     void on_overlayProfile_stateChanged(int arg1);
-    void on_RonchiX_valueChanged(double arg1);
+    void on_ronchiOffsetSb_editingFinished();
+    void on_ronchiOffsetSlider_valueChanged(int value);
     void on_pushButton_clicked();
+    void on_nullPb_clicked();
     void on_autocollimation_clicked(bool checked);
     void showSelectedRonchiImages();
     void generateBatchRonchiImage(const QList<wavefront*>& wavefrontList);
@@ -118,6 +121,8 @@ private:
     cv::Mat compute_star_test(int pupil_size, double defocus, double pad, bool use_OPD);
     double getStep();
     void draw_ROC_Scale();
+    void setSliderFromOffset(QSlider *slider, double offset);
+    OpticalTestSettings currentSettings();
 };
 
 #endif // FOUCAULTVIEW_H

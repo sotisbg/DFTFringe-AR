@@ -24,9 +24,18 @@ foucaultView::foucaultView(QWidget *parent, SurfaceManager *sm) :
     connect(&m_guiTimer, &QTimer::timeout, this, &foucaultView::on_makePb_clicked);
     ui->rocOffsetSb->setSuffix(" inch");
     ui->useMM->setChecked(set.value("simUseMM",false).toBool());
-    ui->RonchiX->blockSignals(true);
-    ui->RonchiX->setValue(set.value("RonchiROCFactor", 3).toDouble());
-    ui->RonchiX->blockSignals(false);
+    // Ronchi has an offset of its own.  It used to be the Foucault offset
+    // times a multiplier (default 3), so the first time it starts from that.
+    {
+        double foucaultOffset = set.value("foucault roc offset", 0.).toDouble();
+        double ronchiOffset = set.contains("ronchi roc offset")
+                ? set.value("ronchi roc offset").toDouble()
+                : set.value("RonchiROCFactor", 3).toDouble() * foucaultOffset;
+        ui->ronchiOffsetSb->blockSignals(true);
+        ui->ronchiOffsetSb->setValue(ronchiOffset);
+        ui->ronchiOffsetSb->blockSignals(false);
+    }
+    ui->nullPb->setEnabled(ui->autocollimation->isChecked());
     if (ui->useMM->isChecked()){
         on_useMM_clicked(true);
     }
@@ -312,7 +321,19 @@ void foucaultView::setSurface(wavefront *wf){
     ui->rocOffsetSb->setValue(offset);
     ui->rocOffsetSb->blockSignals(false);
     on_autoStepSize_clicked(ui->autoStepSize->isChecked());
+    setSliderFromOffset(ui->rocOffsetSlider, ui->rocOffsetSb->value());
+    setSliderFromOffset(ui->ronchiOffsetSlider, ui->ronchiOffsetSb->value());
     needsDrawing = true;
+}
+
+// Both sliders share the scale drawn between them: one step = getStep().
+void foucaultView::setSliderFromOffset(QSlider *slider, double offset)
+{
+    double step = getStep();
+    int pos = (step != 0.) ? qRound(offset / step) : 0;
+    slider->blockSignals(true);
+    slider->setValue(qBound(slider->minimum(), pos, slider->maximum()));
+    slider->blockSignals(false);
 }
 QVector<QPoint> scaleProfile(QPolygonF points, int width,
                              double angle = 0.){
@@ -350,6 +371,18 @@ QVector<QPoint> scaleProfile(QPolygonF points, int width,
 }
 
 
+// Defocus in waves (Zernike term 3, md->lambda) that a knife/grating offset
+// from the paraxial center of curvature puts on the simulated surface.
+// Rises monotonically with the offset: d/do = 1 - (R+o)/sqrt(r^2+(R+o)^2) > 0.
+static double defocusForOffsetMm(double offsetMm, bool movingSource)
+{
+    mirrorDlg *md = mirrorDlg::get_Instance();
+    double r2 = (md->diameter / 2.0) * (md->diameter / 2.0);
+    double b = md->roc + offsetMm;
+    double pv = (sqrt(r2 + (md->roc * md->roc)) - (sqrt(r2 + b * b) - offsetMm)) / (md->lambda * 1.E-6);
+    return pv / (movingSource ? 1.0 : 2.0);
+}
+
 QImage foucaultView::generateOpticalTestImage(OpticalTestType type, wavefront* wf, const OpticalTestSettings& s, bool bAutoCollimate)
 {
     if (!wf || wf->data.cols == 0) return QImage();
@@ -358,18 +391,11 @@ QImage foucaultView::generateOpticalTestImage(OpticalTestType type, wavefront* w
     double pad = 1.1;
     int size = (int(wf->data.cols * pad) / 2) * 2;
     double actualPad = (double)size / wf->data.cols;
-    double moving_constant = (s.movingSource) ? 1.0 : 2.0;
-
     mirrorDlg *md = mirrorDlg::get_Instance();
     double unitMultiplyer = s.useMM ? 1.0 : 25.4;
-    double coc_offset_mm = s.rocOffset * unitMultiplyer;
-
-    // Physics geometry
-    double r2 = (md->diameter / 2.0) * (md->diameter / 2.0);
-    double b = md->roc + coc_offset_mm;
-    double pv = (sqrt(r2 + (md->roc * md->roc)) - (sqrt(r2 + b * b) - coc_offset_mm)) / (md->lambda * 1.E-6);
-    double z3 = pv / moving_constant;
-    double effectiveZ3 = (type == OpticalTestType::Ronchi) ? (s.ronchiX * z3) : z3;
+    // Ronchi and Foucault each have an offset of their own.
+    double offset = (type == OpticalTestType::Ronchi) ? s.ronchiOffset : s.rocOffset;
+    double effectiveZ3 = defocusForOffsetMm(offset * unitMultiplyer, s.movingSource);
 
     // 2. Wavefront Prep
     std::vector<double> originalZerns = wf->InputZerns;
@@ -448,6 +474,25 @@ QImage foucaultView::generateOpticalTestImage(OpticalTestType type, wavefront* w
 }
 
 
+OpticalTestSettings foucaultView::currentSettings()
+{
+    OpticalTestSettings s;
+    s.rocOffset      = ui->rocOffsetSb->value();
+    s.ronchiOffset   = ui->ronchiOffsetSb->value();
+    s.lpi            = ui->lpiSb->value();
+    s.gamma          = ui->gammaSb->value();
+    s.slitWidth      = ui->slitWidthSb->value();
+    s.useMM          = ui->useMM->isChecked();
+    s.movingSource   = ui->movingSourceRb->isChecked();
+    s.knifeOnLeft    = ui->knifeOnLeftCb->isChecked();
+    s.clearCenter    = ui->clearCenterCb->isChecked();
+    // class members that aren't driven by UI widgets
+    s.heightMultiply = this->heightMultiply;
+    s.lateralOffset  = this->lateralOffset;
+    s.outputLambda   = outputLambda;
+    return s;
+}
+
 void foucaultView::on_makePb_clicked()
 {
     m_guiTimer.stop();
@@ -463,21 +508,7 @@ void foucaultView::on_makePb_clicked()
 
 
     // 1. Pack the current UI state into the settings struct
-    OpticalTestSettings settings;
-    settings.rocOffset    = ui->rocOffsetSb->value();
-    settings.ronchiX      = ui->RonchiX->value();
-    settings.lpi          = ui->lpiSb->value();
-    settings.gamma        = ui->gammaSb->value();
-    settings.slitWidth    = ui->slitWidthSb->value();
-    settings.useMM        = ui->useMM->isChecked();
-    settings.movingSource = ui->movingSourceRb->isChecked();
-    settings.knifeOnLeft  = ui->knifeOnLeftCb->isChecked();
-    settings.clearCenter  = ui->clearCenterCb->isChecked();
-
-    // Pass the class members that aren't driven by UI widgets
-    settings.heightMultiply = this->heightMultiply;
-    settings.lateralOffset  = this->lateralOffset;
-    settings.outputLambda   = outputLambda;
+    OpticalTestSettings settings = currentSettings();
 
     // 2. Call the refactored static engine for both images
     QImage ronchiImg = generateOpticalTestImage(OpticalTestType::Ronchi, m_wf, settings, ui->autocollimation->isChecked());
@@ -518,7 +549,7 @@ void foucaultView::on_makePb_clicked()
     };
 
     // 4. Update the actual labels
-    paintAndDisplay(ui->ronchiViewLb, ronchiImg, settings.ronchiX * settings.rocOffset);
+    paintAndDisplay(ui->ronchiViewLb, ronchiImg, settings.ronchiOffset);
     paintAndDisplay(ui->foucaultViewLb, foucaultImg, settings.rocOffset);
 
     QApplication::restoreOverrideCursor();
@@ -537,19 +568,7 @@ void foucaultView::generateBatchRonchiImage(const QList<wavefront*>& wavefrontLi
     if (!ok) return;
 
     // 3. Prepare Optical Settings from UI
-    OpticalTestSettings s;
-    s.rocOffset      = ui->rocOffsetSb->value();
-    s.ronchiX        = ui->RonchiX->value();
-    s.lpi            = ui->lpiSb->value();
-    s.gamma          = ui->gammaSb->value();
-    s.slitWidth      = ui->slitWidthSb->value();
-    s.useMM          = ui->useMM->isChecked();
-    s.movingSource   = ui->movingSourceRb->isChecked();
-    s.knifeOnLeft    = ui->knifeOnLeftCb->isChecked();
-    s.clearCenter    = ui->clearCenterCb->isChecked();
-    s.heightMultiply = this->heightMultiply;
-    s.lateralOffset  = this->lateralOffset;
-    s.outputLambda   = outputLambda;
+    OpticalTestSettings s = currentSettings();
 
     // 4. Calculate Grid and Canvas Geometry
     int count = wavefrontList.size();
@@ -576,7 +595,7 @@ void foucaultView::generateBatchRonchiImage(const QList<wavefront*>& wavefrontLi
     painter.setFont(QFont("Arial", 12, QFont::Bold));
     QString unit = s.useMM ? "mm" : "in";
     QString headerText = QString("Ronchi Analysis | LPI: %1 | Offset: %2 %3")
-                         .arg(s.lpi).arg(s.rocOffset).arg(unit);
+                         .arg(s.lpi).arg(s.ronchiOffset).arg(unit);
     painter.drawText(20, 35, headerText);
 
     painter.setPen(QPen(Qt::gray, 2));
@@ -770,6 +789,11 @@ void foucaultView::on_useMM_clicked(bool checked)
     QString suffix = (checked) ? " mm" : " in";
     ui->rocOffsetSb->setValue( ui->rocOffsetSb->value() * mul);
     ui->rocOffsetSb->setSuffix(suffix);
+    ui->ronchiOffsetSb->blockSignals(true);
+    ui->ronchiOffsetSb->setValue(ui->ronchiOffsetSb->value() * mul);
+    ui->ronchiOffsetSb->blockSignals(false);
+    ui->ronchiOffsetSb->setSuffix(suffix);
+    set.setValue("ronchi roc offset", ui->ronchiOffsetSb->value());
     ui->slitWidthSb->setValue(ui->slitWidthSb->value() * mul);
     ui->slitWidthSb->setSuffix(suffix);
     ui->lpiSb->setValue(ui->lpiSb->value() / mul);
@@ -946,11 +970,61 @@ void foucaultView::on_overlayProfile_stateChanged(int /*arg1*/)
 }
 
 
-void foucaultView::on_RonchiX_valueChanged(double arg1)
+void foucaultView::on_ronchiOffsetSb_editingFinished()
 {
+    double val = ui->ronchiOffsetSb->value();
+    setSliderFromOffset(ui->ronchiOffsetSlider, val);
     QSettings set;
-    set.setValue("RonchiROCFactor", arg1);
-     m_guiTimer.start(450);
+    set.setValue("ronchi roc offset", val);
+    m_guiTimer.start(500);
+}
+
+void foucaultView::on_ronchiOffsetSlider_valueChanged(int value)
+{
+    double offset = value * getStep();
+    QSettings set;
+    set.setValue("ronchi roc offset", offset);
+    ui->ronchiOffsetSb->setValue(offset);
+    m_guiTimer.start(1000);
+}
+
+// Auto collimation: put the knife where the Foucault image is flattest, i.e.
+// where the simulated defocus cancels the defocus of the surface.  The image
+// is drawn from Z3 - 3*Z8 (offset 0 = paraxial center of curvature) minus the
+// defocus of the offset, so the defocus term is zero - the surface at its best
+// (least RMS) focus - when defocusForOffsetMm(offset) == Z3 - 3*Z8.  With the
+// paraboloid nulled this is not offset 0, which is why the Foucault null sat
+// away from zero.  Only Foucault moves; Ronchi keeps its own offset.
+void foucaultView::on_nullPb_clicked()
+{
+    if (m_wf == nullptr || m_wf->InputZerns.size() < 9)
+        return;
+    const double target = m_wf->InputZerns[3] - 3. * m_wf->InputZerns[8];
+    const bool moving = ui->movingSourceRb->isChecked();
+    mirrorDlg *md = mirrorDlg::get_Instance();
+
+    // The defocus rises monotonically with the offset: bisect.
+    double lo = -0.25 * md->roc, hi = 0.25 * md->roc;
+    if (defocusForOffsetMm(lo, moving) > target || defocusForOffsetMm(hi, moving) < target){
+        QMessageBox::warning(this, tr("Null"), tr("The null is outside +/- a quarter of the ROC."));
+        return;
+    }
+    for (int i = 0; i < 100; ++i){
+        double mid = 0.5 * (lo + hi);
+        if (defocusForOffsetMm(mid, moving) < target)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    double offset = 0.5 * (lo + hi) / (ui->useMM->isChecked() ? 1.0 : 25.4);
+
+    ui->rocOffsetSb->blockSignals(true);
+    ui->rocOffsetSb->setValue(offset);
+    ui->rocOffsetSb->blockSignals(false);
+    setSliderFromOffset(ui->rocOffsetSlider, ui->rocOffsetSb->value());
+    QSettings set;
+    set.setValue("foucault roc offset", ui->rocOffsetSb->value());
+    on_makePb_clicked();
 }
 
 
@@ -983,10 +1057,14 @@ void foucaultView::on_pushButton_clicked()
 
 void foucaultView::on_autocollimation_clicked(bool checked)
 {
+    // setChecked() does not emit clicked(), so heightMultiply has to follow
+    // here - before, the 2X button lit up while the image stayed at 1X.
     if (checked)
         ui->h2x->setChecked(true);
     else
         ui->h1x->setChecked(true);
+    heightMultiply = checked ? 2 : 1;
+    ui->nullPb->setEnabled(checked);
     on_makePb_clicked();
 }
 
