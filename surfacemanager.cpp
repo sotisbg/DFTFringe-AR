@@ -149,7 +149,7 @@ double bilinear(cv::Mat mat, cv::Mat mask, double x, double y)
                 return f01 + a * (f11 - f01);
             }
             if (f11inside && f10inside){
-                return f10 + a * (f11 - f10);
+                return f10 + b * (f11 - f10);   // vertical pair: weight b, not a
             }
 
             // Only one inside
@@ -1942,6 +1942,56 @@ void SurfaceManager::setCurrentSourceFolder(const QString &folder){
 }
 
 #include "ccswappeddlg.h"
+// Inputs to an average do not all cover the same pixels: two outlines of the
+// same mirror often differ by half a pixel in center (320,320 vs 320,319.5 on
+// a 640 grid), and a counter rotated wavefront is exactly 0 outside its own
+// outline.  The average keeps the outline of its first input and makeMask()
+// rebuilds the mask from it (also when the .wft is read back), so a thin ring
+// of edge pixels got only some of the inputs and was still divided by N - a
+// row of spikes of a fraction of the tilt, i.e. up to waves, around the edge
+// (AR2634 session 186, 8 rotations: 299 pixels with 3 of 8 inputs).
+// Extend each input a few pixels past its own edge before summing: only
+// pixels that are exactly 0 (no data) are filled, from the mean of their valid
+// 8 neighbours, so the obstruction and ignored regions, which carry data, are
+// not touched.
+static cv::Mat extendIntoEmptyEdge(const cv::Mat &src, int pixels)
+{
+    cv::Mat d = src.clone();
+    for (int it = 0; it < pixels; ++it){
+        cv::Mat next = d.clone();
+        bool changed = false;
+        for (int y = 0; y < d.rows; ++y){
+            for (int x = 0; x < d.cols; ++x){
+                if (d.at<double>(y,x) != 0.)
+                    continue;
+                double sum = 0.;
+                int cnt = 0;
+                for (int dy = -1; dy <= 1; ++dy){
+                    int yy = y + dy;
+                    if (yy < 0 || yy >= d.rows) continue;
+                    for (int dx = -1; dx <= 1; ++dx){
+                        int xx = x + dx;
+                        if ((dx == 0 && dy == 0) || xx < 0 || xx >= d.cols) continue;
+                        double v = d.at<double>(yy,xx);
+                        if (v != 0.){
+                            sum += v;
+                            ++cnt;
+                        }
+                    }
+                }
+                if (cnt > 0){
+                    next.at<double>(y,x) = sum / cnt;
+                    changed = true;
+                }
+            }
+        }
+        d = next;
+        if (!changed)
+            break;
+    }
+    return d;
+}
+
 void SurfaceManager::average(QList<wavefront *> wfList){
     // The mask makes this feature not so straight forward.  The center obstruction might be masked.  There
     // may be one or more regions that are masked and shouldn't be averaged in.
@@ -2043,7 +2093,7 @@ void SurfaceManager::average(QList<wavefront *> wfList){
         }
         cv::bitwise_and(mask, resizedMask, mask);
 
-        sum  += resizedImage;
+        sum  += extendIntoEmptyEdge(resizedImage, 3);
     }
 
     cv::Mat masked;
