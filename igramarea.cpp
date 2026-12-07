@@ -164,6 +164,10 @@ void IgramArea::aperatureChanged(){
 }
 
 void IgramArea::colorChannelChanged(){
+    // Changing the channel before any interferogram is loaded handed an empty
+    // image to cv::meanStdDev, and every OpenCV error aborts (main.cpp).
+    if (igramColor.isNull())
+        return;
     cv::Mat bestChan = igramToGray(qImageToMat(igramColor));
     igramGray = cvMatToImage(bestChan);
     igramDisplay = igramGray.copy();
@@ -282,6 +286,8 @@ cv::Mat IgramArea::qImageToMat(QImage &img){
 }
 
 cv::Mat IgramArea::igramToGray(const cv::Mat &roi){
+    if (roi.empty())
+        return cv::Mat();   // no image: OpenCV would abort the program
     // split image into three color planes
 
     cv::Mat planes[4];

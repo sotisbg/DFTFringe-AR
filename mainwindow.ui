@@ -968,31 +968,11 @@ em;
       <layout class="QHBoxLayout" name="horizontalLayout_2">
        <item>
         <widget class="QCheckBox" name="checkBox">
-         <property name="sizePolicy">
-          <sizepolicy hsizetype="Ignored" vsizetype="Fixed">
-           <horstretch>0</horstretch>
-           <verstretch>0</verstretch>
-          </sizepolicy>
-         </property>
-         <property name="minimumSize">
-          <size>
-           <width>94</width>
-           <height>0</height>
-          </size>
-         </property>
-         <property name="styleSheet">
-          <string notr="true"> border-style: outset;
- border-width: 3px;
- border-radius:7px;
- border-color: darkgray;
- min-width: 4em;
- padding: 6px;</string>
+         <property name="toolTip">
+          <string>Hide the outline drawn on the interferogram (key H)</string>
          </property>
          <property name="text">
           <string>Hide Outline</string>
-         </property>
-         <property name="checkable">
-          <bool>true</bool>
          </property>
         </widget>
        </item>
