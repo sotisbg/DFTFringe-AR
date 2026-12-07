@@ -85,6 +85,7 @@ public:
     void adjustZMax(int max);
     void setSurface(wavefront *wf);
     void setGraphColors();
+    QPixmap legendPixmap(int height);
     void setLegend(QLabel * legend) {m_legend = legend;}
     QImage render(int width, int height);
     QSize Size();

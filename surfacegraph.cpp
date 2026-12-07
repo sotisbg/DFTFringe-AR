@@ -179,15 +179,7 @@ double pround(double x, double precision)
 }
 
 void SurfaceGraph::setGraphColors(){
-    QFont fnt = m_graph->property("font").value<QFont>();
-    QFontMetrics fm(fnt);
-    int widthf=fm.horizontalAdvance("XXXXXX");
-
     QLinearGradient gr;
-    int height = m_graph->height();
-    int width = widthf + 60;
-    int border = 40;
-    QLinearGradient grl(0, 0, 1, height - 2 * border);
     QVector< double> pos = m_colorMap->colorStops();
     m_gradientScale =  m_maxHeight/m_yGridHeight;
     if (m_gradientScale > 1.) {
@@ -199,13 +191,32 @@ void SurfaceGraph::setGraphColors(){
         QColor c = m_colorMap->rgb(QwtInterval(0.,1.), p);
        //qDebug() << "gr"<< p << p * m_gradientScale << m_gradientScale;
         gr.setColorAt(p * m_gradientScale, c);
-        grl.setColorAt(1-p,c);
     }
 
     m_graph->seriesList().at(0)->setBaseGradient(gr);
     m_graph->seriesList().at(0)->setColorStyle(Q3DTheme::ColorStyleRangeGradient);
     m_graph->seriesList().at(1)->setBaseGradient(gr);
     m_graph->seriesList().at(1)->setColorStyle(Q3DTheme::ColorStyleRangeGradient);
+
+    m_legend->setPixmap(legendPixmap(m_graph->height()));
+
+}
+
+// The color scale drawn beside the 3D view, height pixels tall.  The live view
+// sizes it to the on-screen 3D window; the PDF report asks for the height of its
+// own render of the model instead, so the scale is never taller than the model.
+QPixmap SurfaceGraph::legendPixmap(int height){
+    QFont fnt = m_graph->property("font").value<QFont>();
+    QFontMetrics fm(fnt);
+    int widthf=fm.horizontalAdvance("XXXXXX");
+
+    int width = widthf + 60;
+    int border = 40;
+    QLinearGradient grl(0, 0, 1, height - 2 * border);
+    QVector< double> pos = m_colorMap->colorStops();
+    foreach (double p , pos){
+        grl.setColorAt(1-p, m_colorMap->rgb(QwtInterval(0.,1.), p));
+    }
 
     QPixmap pm(width, height);
     pm.fill(Qt::transparent);
@@ -224,9 +235,8 @@ void SurfaceGraph::setGraphColors(){
         pmp.drawLine(border, yPos, 55, yPos);
         pmp.drawText(border/2 + 40, yPos + 2, QString("%1 ").arg(pround(i/5. * m_maxHeight,1.5),0,'f',2));
     }
-
-    m_legend->setPixmap(pm);
-
+    pmp.end();
+    return pm;
 }
 
 

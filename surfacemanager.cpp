@@ -4553,12 +4553,14 @@ void SurfaceManager::report(){
         // assemble the surface metrics from the OG 3D view and the color map legend
         // put into the OGLW window that will provide the titles and placement.
         QImage SurfaceImage =m_SurfaceGraph->render(1000, 1000);
-        const QPixmap pm = m_SurfaceGraph->m_legend->pixmap(Qt::ReturnByValue);
-        QSize lsize = pm.size();
-        // Take the legend straight from its pixmap. Rendering the QLabel instead
-        // clipped it to the label's (narrower) on-screen width, which cut the scale
-        // numbers down to their first "0" and left only the tick marks.
-        QImage legend = pm.toImage().convertToFormat(QImage::Format_ARGB32);
+        // Draw the legend again at the height of this render of the model. The
+        // legend of the live view is sized from the on-screen 3D window, not from
+        // this image, and came out almost twice as tall as the model; the composite then got as tall as the legend and the
+        // model shrank to a part of it in the PDF.  (Rendering the QLabel instead clipped it to the
+        // label's on-screen width and cut the scale numbers.)
+        const int modelHeight = qRound(SurfaceImage.height() / SurfaceImage.devicePixelRatio());
+        QImage legend = m_SurfaceGraph->legendPixmap(modelHeight).toImage()
+                            .convertToFormat(QImage::Format_ARGB32);
 
         // Don't scale the legend pixmap down to the "legend" label's width here -
         // at this point oglw hasn't been shown yet, so that width is whatever
