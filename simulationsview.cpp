@@ -228,7 +228,9 @@ cv::Mat SimulationsView::nulledSurface(double defocus){
         int blurRad = .01 * gbValue * m_wf->m_outside.m_radius * 2;
         blurRad &= 0xfffffffe;
         ++blurRad;
-        CropGaussianBlur(nulled_surface, nulled_surface, blurRad, m_wf->m_outside, m_wf->m_inside);
+        // Blur only the detail: the defocus of the knife/grating offset is
+        // steep at the edge and a plain masked blur bent the last pixels.
+        CropGaussianBlurDetrended(nulled_surface, nulled_surface, blurRad, m_wf->m_outside, m_wf->m_inside);
     }
 
     nulled_surface  *= M2PI * md->lambda/outputLambda;

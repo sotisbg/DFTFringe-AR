@@ -323,3 +323,81 @@ void CropGaussianBlur(const cv::Mat &in_, cv::Mat &out, int kernelSize, const Ci
 
 
 }
+
+// CropGaussianBlur() averages a pixel near the edge over its inside neighbours
+// only.  On a surface that is steep at the edge - the Ronchi and Foucault
+// simulations add tens of waves of defocus, and at the center of curvature
+// the paraboloid itself - a one sided average sits further in, so the blur
+// bends the last pixels (AR2634, 5% blur, 30 waves of defocus: 0.95 waves rms
+// in the outer 4 px; at 10% blur 2.5 waves).  The large smooth shape does not
+// need blurring at all: fit it (piston, tilt, defocus, primary and secondary
+// spherical, astigmatism, coma), blur only what is left and add the shape back
+// unblurred.  The change made at the edge then stays at the noise level
+// (0.014 waves) whatever the defocus.  Same mask as CropGaussianBlur().
+void CropGaussianBlurDetrended(const cv::Mat &in, cv::Mat &out, int kernelSize, const CircleOutline &outside, const CircleOutline &center)
+{
+    const int height = in.rows;
+    const int width = in.cols;
+    const double cx = outside.m_center.x();
+    const double cy = outside.m_center.y();
+    const double R = outside.m_radius > 0 ? outside.m_radius : 1.;
+    const double outR2 = (outside.m_radius - 2) * (outside.m_radius - 2);
+    const double icx = center.m_center.x();
+    const double icy = center.m_center.y();
+    const double inR2 = (center.m_radius + 1) * (center.m_radius + 1);
+    const int NT = 10;
+
+    auto basis = [&](int x, int y, double *b){
+        double X = (x - cx) / R, Y = (y - cy) / R, r2 = X * X + Y * Y;
+        b[0] = 1.; b[1] = X; b[2] = Y; b[3] = r2; b[4] = r2 * r2; b[5] = r2 * r2 * r2;
+        b[6] = X * X - Y * Y; b[7] = 2. * X * Y; b[8] = X * r2; b[9] = Y * r2;
+    };
+    auto inside = [&](int x, int y){
+        if ((cx - x) * (cx - x) + (cy - y) * (cy - y) > outR2)
+            return false;
+        if (center.m_radius > 0 && (icx - x) * (icx - x) + (icy - y) * (icy - y) <= inR2)
+            return false;
+        return true;
+    };
+
+    // least squares fit of the smooth shape over the mask (normal equations)
+    cv::Mat A = cv::Mat::zeros(NT, NT, CV_64F), B = cv::Mat::zeros(NT, 1, CV_64F);
+    double b[NT];
+    int cnt = 0;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x){
+            if (!inside(x, y))
+                continue;
+            basis(x, y, b);
+            double v = in.at<double>(y, x);
+            for (int i = 0; i < NT; ++i){
+                B.at<double>(i) += b[i] * v;
+                for (int j = 0; j < NT; ++j)
+                    A.at<double>(i, j) += b[i] * b[j];
+            }
+            ++cnt;
+        }
+    cv::Mat c;
+    if (cnt < 4 * NT || !cv::solve(A, B, c, cv::DECOMP_SVD)){
+        CropGaussianBlur(in, out, kernelSize, outside, center);
+        return;
+    }
+
+    cv::Mat smooth = cv::Mat::zeros(height, width, CV_64F);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x){
+            basis(x, y, b);
+            double s = 0.;
+            for (int i = 0; i < NT; ++i)
+                s += c.at<double>(i) * b[i];
+            smooth.at<double>(y, x) = s;
+        }
+
+    cv::Mat blurred;
+    CropGaussianBlur(cv::Mat(in - smooth), blurred, kernelSize, outside, center);
+    out = blurred + smooth;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            if (!inside(x, y))
+                out.at<double>(y, x) = 0;   // as CropGaussianBlur leaves it
+}
