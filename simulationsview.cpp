@@ -46,10 +46,12 @@ class arcSecScaleDraw: public QwtScaleDraw
 {
 public:
     double m_mirrorDiam;
-    double s1;
+    double s1;       // Rayleigh limit 1.22 lambda/D, for the axis title
+    double cutoff;   // lambda/D: the period at the MTF cut off (1 on this axis)
     arcSecScaleDraw(double mirrorDiameter): m_mirrorDiam(mirrorDiameter)
     {
         s1 = (1.22 * 550.e-6/m_mirrorDiam) * 57.3 * 3600;
+        cutoff = (550.e-6/m_mirrorDiam) * 57.3 * 3600;
         // From Telescope Optics Rutten & Van Vernrooij page 211.
         //s1 = 206265 * 5.5e-4 / m_mirrorDiam;
         qDebug() << "arcsec" << s1;
@@ -61,7 +63,9 @@ public:
             return QString("");
 
 
-        return QString("%1").arg(s1 / value, 6, 'f', 2);
+        // The axis runs to the MTF cut off at D/lambda, where the period is lambda/D.
+        // It used 1.22 lambda/D (the Rayleigh limit) before: every label 22% too coarse.
+        return QString("%1").arg(cutoff / value, 6, 'f', 2);
     }
 };
 SimulationsView::SimulationsView(QWidget *parent) :
@@ -146,6 +150,7 @@ void SimulationsView::initMTFPlot(){
 void SimulationsView::setSurface(wavefront *wf){
     m_wf = wf;
     m_arcSecScaleDraw->s1 = (1.22 * 550.e-6/wf->diameter) * 57.3 * 3600;
+    m_arcSecScaleDraw->cutoff = (550.e-6/wf->diameter) * 57.3 * 3600;
     QString txt = QString("diameter %1 with max resolution of %2 arcsec").arg(wf->diameter, 6, 'f', 1).arg(m_arcSecScaleDraw->s1, 6, 'f', 2);
    ui->MTF->setAxisTitle(QwtPlot::xBottom,txt);
     if (wf == 0 ){
@@ -201,6 +206,72 @@ SimulationsView *SimulationsView::getInstance(QWidget *parent){
 
 
 
+// With annular Zernikes null_unwrapped() works only from the Zernike annulus out
+// (47.2% of the radius on AR2634 = 151 px), but the wave front has data from the
+// obstruction out (137 px).  The ring between them came back 0 - no defocus of the
+// knife/grating either - so Ronchi showed a flat bright ring without lines around
+// the hole.  Continue the nulled surface into that ring: a smooth fit (up to r^4,
+// which holds defocus, the null and astigmatism) on a band just outside the annulus.
+static void fillAnnularGap(cv::Mat &nulled, const wavefront &wf, double obs)
+{
+    const double cx = wf.m_outside.m_center.x();
+    const double cy = wf.m_outside.m_center.y();
+    const double R = wf.m_outside.m_radius;
+    if (R <= 0 || obs <= 0 || wf.workMask.empty() || wf.workMask.size() != nulled.size())
+        return;
+
+    // the gap: inside the mask and the Zernike annulus (rho < obs), nothing from null_unwrapped
+    std::vector<cv::Point> gap;
+    for (int y = 0; y < nulled.rows; ++y)
+        for (int x = 0; x < nulled.cols; ++x)
+            if (wf.workMask(y, x) && nulled.at<double>(y, x) == 0.0){
+                const double r = std::hypot(x - cx, y - cy) / R;
+                if (r < obs)
+                    gap.push_back(cv::Point(x, y));
+            }
+    if (gap.size() < 10)
+        return;
+
+    auto terms = [](double X, double Y, double *t){
+        const double r2 = X * X + Y * Y;
+        t[0] = 1; t[1] = X; t[2] = Y; t[3] = r2; t[4] = X * X - Y * Y; t[5] = 2 * X * Y;
+        t[6] = r2 * X; t[7] = r2 * Y; t[8] = r2 * r2;
+    };
+    const int nt = 9;
+    cv::Mat AtA = cv::Mat::zeros(nt, nt, CV_64F), Atb = cv::Mat::zeros(nt, 1, CV_64F);
+    int used = 0;
+    double t[nt];
+    for (int y = 0; y < nulled.rows; ++y)
+        for (int x = 0; x < nulled.cols; ++x){
+            const double v = nulled.at<double>(y, x);
+            if (!wf.workMask(y, x) || v == 0.0)
+                continue;
+            const double X = (x - cx) / R, Y = (y - cy) / R;
+            const double r = std::hypot(X, Y);
+            if (r < obs || r > obs + 0.12)
+                continue;
+            terms(X, Y, t);
+            for (int i = 0; i < nt; ++i){
+                Atb.at<double>(i) += t[i] * v;
+                for (int j = 0; j < nt; ++j)
+                    AtA.at<double>(i, j) += t[i] * t[j];
+            }
+            ++used;
+        }
+    if (used < 100)
+        return;
+    cv::Mat c;
+    if (!cv::solve(AtA, Atb, c, cv::DECOMP_SVD))
+        return;
+    for (const cv::Point &p : gap){
+        terms((p.x - cx) / R, (p.y - cy) / R, t);
+        double v = 0;
+        for (int i = 0; i < nt; ++i)
+            v += c.at<double>(i) * t[i];
+        nulled.at<double>(p.y, p.x) = (v == 0.0) ? 1e-12 : v;   // 0 means "no data" to the blur
+    }
+}
+
 cv::Mat SimulationsView::nulledSurface(double defocus){
     cv::Mat out;
 
@@ -222,6 +293,9 @@ cv::Mat SimulationsView::nulledSurface(double defocus){
     zernEnables[3] = false;
     cv::Mat nulled_surface = zp.null_unwrapped( *(m_Instance->m_wf), newZerns, zernEnables);
     zernEnables[3] = saved_defocus_enable;
+
+    if (md->m_useAnnular)
+        fillAnnularGap(nulled_surface, *m_wf, md->annularObsPercentClear());
 
     if (GB_enabled){
         double gbValue = settings.value("GBValue", 21).toInt();
@@ -675,10 +749,16 @@ void SimulationsView::on_MakePB_clicked()
     // remove obstructions
     cv::Mat noObstruction = savedMask.clone();
     mirrorDlg *md = mirrorDlg::get_Instance();
-    double r = md->obs * (2. * m_wf->m_outside.m_radius)/md->diameter;
+    // md->obs is the diameter of the obstruction: half of it in pixels (it took the
+    // whole diameter as the radius before, a disc twice as large)
+    double r = md->obs * m_wf->m_outside.m_radius / md->diameter;
     if (r > 0){
-
-        circle(noObstruction,Point(noObstruction.cols/2,noObstruction.cols/2),r, Scalar(255),-1);
+        circle(noObstruction, Point(qRound(m_wf->m_outside.m_center.x()), qRound(m_wf->m_outside.m_center.y())),
+               qRound(r), Scalar(255), -1);
+        // and the hole of the wave front itself, which can be larger than the obstruction
+        if (m_wf->m_inside.m_radius > 0)
+            circle(noObstruction, Point(qRound(m_wf->m_inside.m_center.x()), qRound(m_wf->m_inside.m_center.y())),
+                   qRound(m_wf->m_inside.m_radius) + 2, Scalar(255), -1);
     }
     cv::Mat p = m_wf->workData.clone() * 0.;
 

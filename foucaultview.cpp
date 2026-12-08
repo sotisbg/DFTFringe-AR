@@ -1046,16 +1046,19 @@ void foucaultView::on_pushButton_clicked()
     m_sag = mul * (rad * rad) /( 4 * FL);
     m_sag = round(100 * m_sag)/100.;
     m_temp_sag = m_sag;
-    ui->rocOffsetSlider->blockSignals(true);
-    ui->rocOffsetSlider->setValue((m_sag/2.)/getStep());
-    ui->rocOffsetSlider->blockSignals(false);
-    double offset = (m_sag/2);
+    // A paraboloid nulls the zone h at h^2/R with a moving source and h^2/(2R) with a
+    // fixed one (defocusForOffsetMm() halves the defocus for a fixed source too).  The
+    // 70% zone has h^2 = r^2/2, so it is at the sag r^2/(2R) moving and at sag/2 fixed.
+    // It always took sag/2 before: with a moving source that is the 50% zone
+    // (AR2634: 0.185 in instead of 0.370 in).
+    double offset = ui->movingSourceRb->isChecked() ? m_sag : m_sag / 2.;
     QSettings set;
     set.setValue("foucault roc offset", offset);
     ui->rocOffsetSb->blockSignals(true);
     ui->rocOffsetSb->setValue(offset);
     ui->rocOffsetSb->blockSignals(false);
     on_autoStepSize_clicked(ui->autoStepSize->isChecked());
+    setSliderFromOffset(ui->rocOffsetSlider, offset);
     needsDrawing = true;
     on_makePb_clicked();
 }
