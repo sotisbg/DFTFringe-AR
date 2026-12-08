@@ -2092,6 +2092,15 @@ void SurfaceManager::average(QList<wavefront *> wfList){
             cv::resize(wfList[j]->data, resizedImage, cv::Size(rrows,rcols));
         }
         cv::bitwise_and(mask, resizedMask, mask);
+        // Keep only the pixels where this input has real data.  The work mask is a circle
+        // R-2 around the input's own centre, but a rotated input loses its outermost pixels
+        // and the centres differ by half a pixel (320 / 319.5), so the circle reaches 1-3 px
+        // past the data.  There extendIntoEmptyEdge() only copies the neighbours: on a
+        // surface that still carries its power the edge falls ~0.24 wave per pixel, so the
+        // copies stand up to 0.25 / 0.5 / 1.0 wave above it 1 / 2 / 3 px out - the sharp
+        // spikes around the rim of the average of 4 or 8 directions (AR2634, 8.12.2026).
+        cv::Mat hasData = (resizedImage != 0.);
+        cv::bitwise_and(mask, hasData, mask);
 
         sum  += extendIntoEmptyEdge(resizedImage, 3);
     }
@@ -2116,6 +2125,14 @@ void SurfaceManager::average(QList<wavefront *> wfList){
     m_currentNdx = m_wavefronts.size()-1;
     wf->regions.clear();
     makeMask(wf);
+    // makeMask() draws a fresh circle from m_outside.  Keep only the pixels every input
+    // had: on AR2634 (8 directions) the circle of the average sat 0.5 px off the data
+    // and took in a band 1.5 px wide that extendIntoEmptyEdge() had only filled in -
+    // 2-3 times the noise of the rest of the edge.
+    if (mask.size() == wf->mask.size()){
+        cv::bitwise_and(wf->mask, mask, wf->mask);
+        wf->workMask = wf->mask.clone();
+    }
     generateSurfacefromWavefront(m_currentNdx);
 
     m_surfaceTools->select(m_currentNdx);
