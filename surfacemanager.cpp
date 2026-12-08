@@ -2023,6 +2023,19 @@ void SurfaceManager::fillRimFromFit(wavefront *wf){
     if (!mirrorDlg::get_Instance()->isEllipse() && wf->mask.size() == keep.size()){
         cv::Mat band = wf->mask.clone();              // full circle again (makeMask)
         band.setTo(0, keep);
+        // Only the outer edge.  Next to the hole the band comes from the holes of the
+        // inputs (their centres differ by up to half a pixel), and there the fit is no
+        // good: annular Zernikes start at annularObsPercentClear() (151 px on AR2634),
+        // the hole is at 137, so at 138 px the fit stood +0.11 (up to +0.29) above the
+        // inputs.  Those pixels keep the average of the inputs (2.17, 8.12.2026).
+        {
+            const double cx = wf->m_outside.m_center.x(), cy = wf->m_outside.m_center.y();
+            const double rIn2 = std::pow(0.75 * wf->m_outside.m_radius, 2);
+            for (int y = 0; y < band.rows; ++y)
+                for (int x = 0; x < band.cols; ++x)
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) < rIn2)
+                        band.at<uchar>(y, x) = 0;
+        }
         if (cv::countNonZero(band) > 0){
             QVector<int> terms;      // the terms the surface is nulled with (Z_TERMS)
             for (int z = 0; z < (int)wf->InputZerns.size() && z < Z_TERMS; ++z)
