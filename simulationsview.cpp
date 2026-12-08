@@ -272,6 +272,24 @@ static void fillAnnularGap(cv::Mat &nulled, const wavefront &wf, double obs)
     }
 }
 
+// The pupil of the star test.  With annular Zernikes the metrics (RMS,
+// Strehl) only count rho >= the annulus; the star test showed the gap between
+// the hole and the annulus too, filled by fillAnnularGap's extrapolation, and so
+// looked worse than the Strehl beside it (AR2633: a real zone at the hole edge
+// is in that gap).  Now it shows the same pupil as the metrics.
+static cv::Mat starTestPupil(const wavefront &wf)
+{
+    cv::Mat m = wf.workMask.clone();
+    mirrorDlg *md = mirrorDlg::get_Instance();
+    if (!md->m_useAnnular || m.empty())
+        return m;
+    double r = md->annularObsPercentClear() * wf.m_outside.m_radius;
+    if (r > 0)
+        cv::circle(m, cv::Point(qRound(wf.m_outside.m_center.x()), qRound(wf.m_outside.m_center.y())),
+                   qRound(r), cv::Scalar(0), -1);
+    return m;
+}
+
 cv::Mat SimulationsView::nulledSurface(double defocus){
     cv::Mat out;
 
@@ -497,7 +515,10 @@ void SimulationsView::makeFrame(double defocus, startestMovieDlg * dlg){
 
     QApplication::processEvents();
 
+    cv::Mat savedMask = m_wf->workMask.clone();
+    m_wf->workMask = starTestPupil(*m_wf);
     cv::Mat inside = computeStarTest(nulledSurface(defocus), fftSize, 3);
+    m_wf->workMask = savedMask;
     QScreen *screen = QGuiApplication::primaryScreen();
     int size = screen->availableSize().height()/2;
     cv::Mat t = fitStarTest(inside, size,gamma);
@@ -675,7 +696,8 @@ void SimulationsView::on_MakePB_clicked()
     double fftSize = ui->FFTSizeSB->value();
     //inside focus star test
     int wid = width() * .9/3.;
-    cv::Mat theObstruction = m_wf->workMask;
+    cv::Mat theObstruction = starTestPupil(*m_wf);
+    m_wf->workMask = theObstruction.clone();
 
     if (0) {  // when true creates an obstruction pattern defined by make_obstructionMask
         stalkWidth = m_wf->m_outside.m_radius * .1;
