@@ -47,6 +47,7 @@
 #include <vector>
 #include "zernikeprocess.h"
 #include "zernikepolar.h"
+#include "zapm_interface.h"
 #include <QTimer>
 #include <qprinter.h>
 #include "rotationdlg.h"
@@ -3410,6 +3411,75 @@ static QString rotationDeviationTable(const RotationNoise &rn){
     return t;
 }
 
+// The stand fitted by fitStandZernikes() as a map on the pixels of one input, to be
+// taken off its data.  computeWaveFrontFromZernikes() did this before and was wrong
+// for it in three ways:
+//  - it centred the map on (cols-1)/2 in integers (319 for 640 px, the data at 319.5);
+//  - with annular Zernikes the coefficients are of the annular polynomials (zapm),
+//    but the map was drawn with the ordinary ones: on a 47.2% annulus astigmatism and
+//    trefoil came out 13% too large and coma with another radial shape;
+//  - it left out every term the user has unchecked, so with coma unchecked the stand
+//    coma was not removed at all.
+// AR2634 (stand astig 0.50, coma 0.28 waves): 0.10 waves rms wrong per direction with
+// coma unchecked (0.03 with it), 0.065 waves rms of it left in an average of 4
+// directions 45 deg apart; 8 directions average it out.
+static cv::Mat standMapFromZernikes(const wavefront &wf, const std::vector<double> &zerns,
+                                    const QVector<int> &terms)
+{
+    cv::Mat map = cv::Mat::zeros(wf.data.rows, wf.data.cols, CV_64F);
+    const double cx = wf.m_outside.m_center.x();
+    const double cy = wf.m_outside.m_center.y();
+    const double R = wf.m_outside.m_radius;
+    if (R <= 0 || terms.isEmpty())
+        return map;
+    int maxTerm = 0;
+    for (int z : terms)
+        maxTerm = std::max(maxTerm, z);
+    if (maxTerm >= (int)zerns.size())
+        return map;
+
+    std::vector<double> rv, tv;
+    std::vector<int> xs, ys;
+    for (int y = 0; y < map.rows; ++y)
+        for (int x = 0; x < map.cols; ++x){
+            const double ux = (x - cx) / R, uy = (y - cy) / R;
+            const double rho = std::sqrt(ux * ux + uy * uy);
+            if (rho > 1.)
+                continue;
+            rv.push_back(rho);
+            tv.push_back(std::atan2(uy, ux));
+            xs.push_back(x);
+            ys.push_back(y);
+        }
+    if (rv.empty())
+        return map;
+
+    mirrorDlg *md = mirrorDlg::get_Instance();
+    const double eps = md->m_useAnnular ? md->annularObsPercentClear() : 0.;
+    if (eps > 0.){
+        // the same basis the coefficients were fitted with (zernikeProcess: zapm(..., 12))
+        arma::mat Z = zapm(arma::vec(rv), arma::vec(tv), eps, 12);
+        if ((int)Z.n_cols <= maxTerm)
+            return map;
+        for (size_t i = 0; i < rv.size(); ++i){
+            double s = 0.;
+            for (int z : terms)
+                s += zerns[z] * Z(i, z);
+            map.at<double>(ys[i], xs[i]) = s;
+        }
+    }
+    else {
+        for (size_t i = 0; i < rv.size(); ++i){
+            zernikePolar zp(rv[i], tv[i], maxTerm + 1);
+            double s = 0.;
+            for (int z : terms)
+                s += zerns[z] * zp.zernike(z);
+            map.at<double>(ys[i], xs[i]) = s;
+        }
+    }
+    return map;
+}
+
 void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef *> list){
     // The old code demanded an exact 90 deg partner for every file and
     // compared doubles with ==, so an entry of 89.5 deg failed outright while
@@ -3538,9 +3608,6 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
             if (sfit.orders[k].separable)
                 zernsToUse << sfit.orders[k].cosNdx << sfit.orders[k].sinNdx;
         }
-        cv::Mat standMat = computeWaveFrontFromZernikes(inputs[0]->data.cols,
-                                                        inputs[0]->data.rows,
-                                                        sfit.standZerns, zernsToUse);
         // Subtracting through subtract() would be wrong here: it marks the
         // result as already nulled (useSANull = false) because it assumes both
         // operands carry the mirror's null term and that it cancels.  The stand
@@ -3549,9 +3616,7 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
         // as 1.5 waves of bullseye.  Copy the input instead and take the map
         // off its data, so every flag - useSANull included - stays as it was.
         for (int i = 0; i < list.size(); ++i){
-            cv::Mat sm = standMat;
-            if (sm.rows != inputs[i]->data.rows || sm.cols != inputs[i]->data.cols)
-                cv::resize(standMat, sm, cv::Size(inputs[i]->data.cols, inputs[i]->data.rows));
+            const cv::Mat sm = standMapFromZernikes(*inputs[i], sfit.standZerns, zernsToUse);
             wavefront *corr = new wavefront(*inputs[i]);
             corr->data = inputs[i]->data - sm;
             corr->workData = corr->data;
