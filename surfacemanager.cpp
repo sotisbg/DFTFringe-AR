@@ -2219,7 +2219,12 @@ void SurfaceManager::averageWavefrontFiles(const QStringList &files){
 
 }
 
-cv::Mat rotate(wavefront * wf, cv::Mat_<uint8_t> outerMask, double ang){
+// strict: make a pixel only where all 4 neighbours of its source point are inside the
+// mask, else leave it 0.  bilinear() falls back to one neighbour (or to pixels 2 away)
+// at the edge; the surface there still carries its power and falls ~0.24 wave per pixel,
+// so those values stood up to +0.29 above it in the last pixel of a rotated input, and
+// +0.16 in the average of 8 directions (AR2634 session 186 with 2.16, 8.12.2026).
+cv::Mat rotate(wavefront * wf, cv::Mat_<uint8_t> outerMask, double ang, bool strict = false){
     // returns a rotated matrix ready to be dumped directly into the new_wf->data
     // does not rotate regions, or inner obstruction circle
     // This uses the mask in wf->mask to decide if data can be used or not
@@ -2249,6 +2254,13 @@ cv::Mat rotate(wavefront * wf, cv::Mat_<uint8_t> outerMask, double ang){
             double y1 = sx * sina + sy * cosa + ycen;
             if (outerMask.at<uchar>(y,x) != 0)
             {
+                if (strict){
+                    const int fx = (int)floor(x1), fy = (int)floor(y1);
+                    if (fx < 0 || fy < 0 || fx + 1 >= outerMask.cols || fy + 1 >= outerMask.rows ||
+                        !outerMask(fy, fx) || !outerMask(fy, fx + 1) ||
+                        !outerMask(fy + 1, fx) || !outerMask(fy + 1, fx + 1))
+                        continue;
+                }
                 double v = bilinear(wf->data,outerMask, x1,y1);
                 if (v == 0.){
                     qDebug() <<"(v == 0)" << x1 << y1 << x << y << wf->data.at<double>(y1,x1);
@@ -2314,13 +2326,21 @@ void SurfaceManager::rotateThese(double angle, QList<int> list){
         wf->m_inside.m_center.ry() = sx * sina + sy * cosa + wf->m_outside.m_center.y();
 
         makeMask(m_currentNdx, false); // do outer mask only at first as it is needed for rotate function
-        cv::Mat rotated = rotate(wf, wf->mask, angle);
+        cv::Mat rotated = rotate(wf, wf->mask, angle, true);
 
         wf->data = rotated.clone();
         makeMask(m_currentNdx); // now do full mask that includes inner obstruction circle
         wf->dirtyZerns = true;
         wf->wasSmoothed = false;
         m_surface_finished = false;
+        // The strict rotation leaves 0 where it could not interpolate (about the last pixel
+        // of the edge): fit on the pixels it made and fill those from the fit, as average()
+        // does with its rim.
+        if (wf->mask.size() == rotated.size()){
+            cv::Mat made = (wf->data != 0.);
+            cv::bitwise_and(wf->mask, made, wf->mask);
+            fillRimFromFit(wf);
+        }
         generateSurfacefromWavefront(m_currentNdx);
     }
     loadComplete();
