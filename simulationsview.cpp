@@ -782,6 +782,10 @@ void SimulationsView::on_MakePB_clicked()
             circle(noObstruction, Point(qRound(m_wf->m_inside.m_center.x()), qRound(m_wf->m_inside.m_center.y())),
                    qRound(m_wf->m_inside.m_radius) + 2, Scalar(255), -1);
     }
+    // With annular Zernikes the annulus is the working part of the mirror: the
+    // perfect curves use the same pupil as the actual ones.
+    if (md->m_useAnnular)
+        noObstruction = theObstruction.clone();
     cv::Mat p = m_wf->workData.clone() * 0.;
 
     m_wf->workMask = noObstruction;
