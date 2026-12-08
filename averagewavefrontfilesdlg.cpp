@@ -83,6 +83,10 @@ void averageWaveFrontFilesDlg::on_process_clicked()
             average = wf;
             sm->makeMask(average, false);
             mask = average->mask.clone();
+            // only the pixels every input has data in (a pixel without data in one of
+            // them was divided by all of them); averageComplete() fills the rest of the
+            // circle from the Zernike fit
+            cv::bitwise_and(mask, cv::Mat(average->data != 0.), mask);
             total = 1;
 
         }
@@ -102,6 +106,7 @@ void averageWaveFrontFilesDlg::on_process_clicked()
             average->data = average->data + resize;
             cv::Mat maskResult;
             cv::bitwise_and(mask, resizeMask, mask);
+            cv::bitwise_and(mask, cv::Mat(resize != 0.), mask);
             delete second;
         }
 

@@ -125,6 +125,7 @@ public:
     void makeMask(wavefront* wf, bool useInsideCircle = true);
     void generateSurfacefromWavefront(int ndx);
     void generateSurfacefromWavefront(wavefront *wf);
+    void fillRimFromFit(wavefront *wf);   // the rim of an average, from its Zernike fit
     void transform();
     void subtract(wavefront *wf1, wavefront *wf2, bool use_null = true);
     // used by the Abracadabra button

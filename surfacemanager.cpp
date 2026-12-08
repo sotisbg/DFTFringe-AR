@@ -2000,6 +2000,41 @@ static cv::Mat extendIntoEmptyEdge(const cv::Mat &src, int pixels)
     return d;
 }
 
+// defined with computeStandAstig(); average() fills the rim of the average with it
+static cv::Mat standMapFromZernikes(const wavefront &wf, const std::vector<double> &zerns,
+                                    const QVector<int> &terms);
+
+// The mask of an average keeps only the pixels every input had, but it is not saved in
+// the .wft and generateSurfacefromWavefront() draws the full circle again right after the
+// Zernike fit, so the band between them would still carry whatever the average had there
+// (extendIntoEmptyEdge() copies, or sums of only some of the inputs): in the map, in the
+// RMS, in the .wft and in every program that reads it (AR Figuring) - only the .zrn was
+// without them.  Zeros would not do there (subtract(), rotate() and cv::resize() take
+// them as data).  On entry wf->mask is the reduced mask: fit the Zernikes on it and put
+// the fitted surface into the band.  Points on the fit do not move a least squares fit,
+// so the refit over the full circle that follows gives the same terms.  AR2634 session
+// 186 (8 directions): zones 96.4 -> 97.0 at the edge, RMS 0.0272 -> 0.0262, the same as
+// the reduced mask alone, and the .wft read back gives them too.
+void SurfaceManager::fillRimFromFit(wavefront *wf){
+    const cv::Mat keep = wf->mask.clone();
+    wf->workMask = keep.clone();
+    wf->dirtyZerns = true;
+    generateSurfacefromWavefront(wf);                 // the fit on the reduced mask
+    if (!mirrorDlg::get_Instance()->isEllipse() && wf->mask.size() == keep.size()){
+        cv::Mat band = wf->mask.clone();              // full circle again (makeMask)
+        band.setTo(0, keep);
+        if (cv::countNonZero(band) > 0){
+            QVector<int> terms;      // the terms the surface is nulled with (Z_TERMS)
+            for (int z = 0; z < (int)wf->InputZerns.size() && z < Z_TERMS; ++z)
+                terms << z;
+            const cv::Mat fitted = standMapFromZernikes(*wf, wf->InputZerns, terms);
+            if (!terms.isEmpty() && cv::countNonZero(cv::Mat(fitted != 0.)) > 0)
+                fitted.copyTo(wf->data, band);
+        }
+    }
+    wf->dirtyZerns = true;      // the first call released nulledData: fit and null again
+}
+
 void SurfaceManager::average(QList<wavefront *> wfList){
     // The mask makes this feature not so straight forward.  The center obstruction might be masked.  There
     // may be one or more regions that are masked and shouldn't be averaged in.
@@ -2140,6 +2175,7 @@ void SurfaceManager::average(QList<wavefront *> wfList){
     if (mask.size() == wf->mask.size()){
         cv::bitwise_and(wf->mask, mask, wf->mask);
         wf->workMask = wf->mask.clone();
+        fillRimFromFit(wf);
     }
     generateSurfacefromWavefront(m_currentNdx);
 
@@ -2154,7 +2190,8 @@ void SurfaceManager::average(QList<wavefront *> wfList){
 void SurfaceManager::averageComplete(wavefront *wf){
     wf->rotationNoise = RotationNoise();   // read from the first file, not true of the average
     wf->standInfo.clear();
-    wf->workMask = wf->mask.clone();
+    // the dialog's mask: the outer circles of the inputs where every input has data
+    const cv::Mat have = wf->mask.clone();
     m_wavefronts << wf;
     wf->wasSmoothed = false;
     wf->name = "Average.wft";
@@ -2162,7 +2199,12 @@ void SurfaceManager::averageComplete(wavefront *wf){
     wf->m_origin = WavefrontOrigin::Average;
     m_surfaceTools->addWaveFront(wf->name);
     m_currentNdx = m_wavefronts.size()-1;
-    //makeMask(m_currentNdx);
+    makeMask(wf);                         // full circle with the hole, as average() does
+    if (have.size() == wf->mask.size()){
+        cv::bitwise_and(wf->mask, have, wf->mask);
+        fillRimFromFit(wf);
+    }
+    wf->workMask = wf->mask.clone();
     m_surface_finished = false;
     generateSurfacefromWavefront(m_currentNdx);
     m_surfaceTools->select(m_currentNdx);
