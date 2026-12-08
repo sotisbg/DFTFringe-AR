@@ -10,6 +10,7 @@
 #include <qwt_plot.h>
 #include <QScrollArea>
 #include <qwt_plot_marker.h>
+#include <QDoubleSpinBox>
 
 namespace Ui {
 class pixelStats;
@@ -45,9 +46,17 @@ private slots:
 
 private:
     Ui::pixelStats *ui;
-    const wavefront *m_wf;
+    const wavefront *m_wf = nullptr;
     cv::Mat mask;
     void updateHisto();
+    // The PV lines placed by themselves (decided 8.12.2026): on each side where the
+    // smoothed histogram, going out from its peak, falls below m_peakPct % of the peak,
+    // but with at most m_capPct % of the pixels outside a line.
+    void autoBounds();
+    void autoBoundsChanged();
+    QDoubleSpinBox *m_peakPct;
+    QDoubleSpinBox *m_capPct;
+    double m_hmin = 0., m_hmax = 0.;   // range of workData inside workMask
     void updateSurface();
     QScrollArea *scrollArea;
     double slopeLimitArcSec;

@@ -25,6 +25,10 @@
 #include "wavefront.h"
 #include "math.h"
 #include "utils.h"
+#include <QSettings>
+#include <QLabel>
+#include <algorithm>
+#include <vector>
 double g_lb, g_ub;
 int idx = -1;   // ndx of which marker is being moved by mouse.
 QwtPlotMarker* g_lbMarker;
@@ -298,6 +302,45 @@ pixelStats::pixelStats(QWidget *parent) :
     scrollArea = new QScrollArea();
     scrollArea->setWidget(ui->image);
     ui->verticalLayout->addWidget(scrollArea);
+
+    // the two numbers the PV lines are placed by, to the right of the histogram
+    {
+        QSettings set;
+        QWidget *box = new QWidget(this);
+        QVBoxLayout *bl = new QVBoxLayout(box);
+        bl->setContentsMargins(4, 0, 0, 0);
+        QLabel *l1 = new QLabel("Lines at\n% of peak", box);
+        m_peakPct = new QDoubleSpinBox(box);
+        m_peakPct->setRange(0.1, 50.);
+        m_peakPct->setDecimals(1);
+        m_peakPct->setSingleStep(0.5);
+        m_peakPct->setSuffix(" %");
+        m_peakPct->setValue(set.value("pixel histogram peak pct", 5.).toDouble());
+        m_peakPct->setToolTip("Each PV line is put where the smoothed histogram, going out from its peak, "
+                              "falls below this share of the peak height.");
+        QLabel *l2 = new QLabel("At most\n% pixels cut\nper side", box);
+        m_capPct = new QDoubleSpinBox(box);
+        m_capPct->setRange(0., 25.);
+        m_capPct->setDecimals(1);
+        m_capPct->setSingleStep(0.5);
+        m_capPct->setSuffix(" %");
+        m_capPct->setValue(set.value("pixel histogram cap pct", 1.5).toDouble());
+        m_capPct->setToolTip("Never more than this share of the pixels outside a line, on either side.");
+        bl->addWidget(l1);
+        bl->addWidget(m_peakPct);
+        bl->addWidget(l2);
+        bl->addWidget(m_capPct);
+        bl->addStretch(1);
+        ui->horizontalLayout->addWidget(box);
+        connect(m_peakPct, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v){
+            QSettings().setValue("pixel histogram peak pct", v);
+            autoBoundsChanged();
+        });
+        connect(m_capPct, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v){
+            QSettings().setValue("pixel histogram cap pct", v);
+            autoBoundsChanged();
+        });
+    }
     scrollArea->setWidgetResizable(true);
     CanvasPicker *cp = new CanvasPicker(ui->histo);
     connect(cp,&CanvasPicker::markerMoved, this,&pixelStats::bounds_valueChanged);
@@ -333,8 +376,14 @@ void pixelStats::hideEvent(QHideEvent *e)
 void pixelStats::setData(const wavefront *w){
    const QSize keep = size();
    m_wf = w;
-   g_ub = m_wf->min +  (m_wf->max-m_wf->min) * .9;
-   g_lb = m_wf->min +  (m_wf->max-m_wf->min) * .1;
+   // The range of the pixels of the mirror only: wf->min/max come from minMaxIdx() over
+   // the whole matrix, the pixels outside the mask included.
+   m_hmin = m_wf->min;
+   m_hmax = m_wf->max;
+   if (!m_wf->workData.empty() && m_wf->workMask.size() == m_wf->workData.size() &&
+       cv::countNonZero(m_wf->workMask) > 0)
+       cv::minMaxLoc(m_wf->workData, &m_hmin, &m_hmax, 0, 0, m_wf->workMask);
+   autoBounds();
 
    updateSurface();
    updateHisto();
@@ -542,8 +591,66 @@ void pixelStats::updateSurface(){
     return;
 }
 
+void pixelStats::autoBounds(){
+    g_ub = m_hmin + (m_hmax - m_hmin) * .9;     // the old placing, if nothing better
+    g_lb = m_hmin + (m_hmax - m_hmin) * .1;
+    if (!(m_hmax > m_hmin) || m_wf->workMask.size() != m_wf->workData.size())
+        return;
+    std::vector<double> v;
+    v.reserve(m_wf->workData.rows * m_wf->workData.cols);
+    for (int y = 0; y < m_wf->workData.rows; ++y)
+        for (int x = 0; x < m_wf->workData.cols; ++x)
+            if (m_wf->workMask.at<uint8_t>(y, x))
+                v.push_back(m_wf->workData.at<double>(y, x));
+    if (v.size() < 1000)
+        return;
+
+    // 1000 bins over the range, smoothed with a running mean of 15 bins
+    const int nb = 1000, half = 7;
+    const double w = (m_hmax - m_hmin) / nb;
+    std::vector<double> h(nb, 0.), hs(nb, 0.);
+    for (double x : v)
+        ++h[std::min(nb - 1, std::max(0, (int)((x - m_hmin) / w)))];
+    for (int i = 0; i < nb; ++i){
+        double s = 0.;
+        for (int j = i - half; j <= i + half; ++j)
+            if (j >= 0 && j < nb)
+                s += h[j];
+        hs[i] = s / (2 * half + 1);
+    }
+    const int pk = (int)(std::max_element(hs.begin(), hs.end()) - hs.begin());
+    const double thr = hs[pk] * m_peakPct->value() / 100.;
+    int il = pk, iu = pk;
+    while (il > 0 && hs[il - 1] >= thr)
+        --il;
+    while (iu < nb - 1 && hs[iu + 1] >= thr)
+        ++iu;
+    double lb = m_hmin + il * w;            // outer edges of the last bins above the threshold
+    double ub = m_hmin + (iu + 1) * w;
+
+    // no more than m_capPct % of the pixels outside a line
+    const size_t n = v.size();
+    size_t k = (size_t)(m_capPct->value() / 100. * n);
+    if (k > n / 2 - 1)
+        k = n / 2 - 1;
+    std::nth_element(v.begin(), v.begin() + k, v.end());
+    const double pLow = v[k];
+    std::nth_element(v.begin(), v.begin() + (n - 1 - k), v.end());
+    const double pHigh = v[n - 1 - k];
+    g_lb = std::min(lb, pLow);
+    g_ub = std::max(ub, pHigh);
+}
+
+void pixelStats::autoBoundsChanged(){
+    if (!m_wf)
+        return;
+    autoBounds();
+    updateSurface();
+    updateHisto();
+}
+
 void  pixelStats::updateHisto(){
-    if ((float)(m_wf->min) == (float)(m_wf->max))
+    if ((float)(m_hmin) == (float)(m_hmax))
         return;
     ui->histo->detachItems( QwtPlotItem::Rtti_PlotCurve);
     ui->histo->detachItems( QwtPlotItem::Rtti_PlotMarker);
@@ -560,7 +667,7 @@ void  pixelStats::updateHisto(){
     m_wf->workMask.convertTo(mask, CV_8U);
 
 
-    float hranges[] = { (float)m_wf->min, (float)m_wf->max};
+    float hranges[] = { (float)m_hmin, (float)m_hmax};
     const float* ranges[] = { hranges };
     int channels[] = { 0 };
     cv::calcHist( &values, 1, channels, m_wf->workMask, // do not use mask
@@ -571,13 +678,13 @@ void  pixelStats::updateHisto(){
     minMaxLoc(hist, 0, &maxVal, 0, 0);
 
 
-    double histInterval = (m_wf->max - m_wf->min)/hbins;
+    double histInterval = (m_hmax - m_hmin)/hbins;
     QwtPlotHistogram *histPlot = new QwtPlotHistogram("Wave Fronts PV");
     histPlot->setStyle(QwtPlotHistogram::Columns);
     QVector<QwtIntervalSample> histData;
 
     for (int i = 0; i < hbins; ++i){
-        QwtInterval interv(m_wf->min + (i) * histInterval, m_wf->min + (i+1)*histInterval);
+        QwtInterval interv(m_hmin + (i) * histInterval, m_hmin + (i+1)*histInterval);
 
         histData << QwtIntervalSample((double)(hist.at<float>(i)),interv);
 
