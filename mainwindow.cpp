@@ -1931,6 +1931,29 @@ void MainWindow::on_actionAbracadabra_triggered()
     const QString igramDir = inPlace ? dateDir.absoluteFilePath() : mirrorDir.filePath(folderName);
     const QStringList igrams = listIgrams(igramDir);
 
+    // A direction is worked with the terms of "Enable All" (astigmatism, trefoil and up)
+    // but without Z8, and so are the average of the directions and the record 0N; the
+    // user's own enables come back when Abracadabra is done, also on an early return.
+    struct EnablesBack {
+        std::vector<bool> saved;
+        SurfaceManager *sm;
+        bool active;
+        void restore(bool recompute){
+            if (!active)
+                return;
+            active = false;
+            zernEnables = saved;
+            if (recompute)
+                sm->computeZerns();
+        }
+        ~EnablesBack(){ restore(true); }
+    } enablesBack{zernEnables, m_surfaceManager, false};
+    if (direction){
+        enablesBack.active = true;
+        for (size_t z = 0; z < zernEnables.size(); ++z)
+            zernEnables[z] = (z == 4 || z == 5 || z >= 9);
+    }
+
     // wait until the surfaces are made and the surface tools are enabled again
     auto waitReady = [this](int ms){
         QElapsedTimer t;
@@ -2066,7 +2089,9 @@ void MainWindow::on_actionAbracadabra_triggered()
         if (!last)
             return;
 
-        // stand removal over all directions of this record, as the wizard does it
+        // stand removal over all directions of this record, as the wizard does it;
+        // the average of the directions and the record 0N keep "Enable All" without Z8,
+        // the user's own enables come back at the very end
         QList<rotationDef *> rotations;
         const bool ccw = settings.value("stand astig ccw", true).toBool();
         for (int a = 0; a <= 315; a += 45){
@@ -2079,17 +2104,28 @@ void MainWindow::on_actionAbracadabra_triggered()
         AstigReportPdfName = mirrorDir.filePath("0" + numberText + " stand.pdf");
         const int beforeStand = m_surfaceManager->m_wavefronts.size();
         m_surfaceManager->m_askUnbalancedRotations = false;   // 4 directions 45 deg apart leave coma unbalanced; the PDF says so
+        m_surfaceManager->m_standRemoved = nullptr;
         m_surfaceManager->computeStandAstig(page, rotations);
         m_surfaceManager->m_askUnbalancedRotations = true;
         delete page;
         qDeleteAll(rotations);
-        if (m_surfaceManager->m_wavefronts.size() <= beforeStand){
+        // The average of the directions with the stand removed is m_standRemoved.  It is
+        // NOT the last wave front: computeStandAstig() adds the map of the stand itself
+        // ("Average Stand effects.") after it - 2.13 took that one and saved the stand
+        // as AverageStandRemoved.wft and as the record 0N.
+        wavefront *standRemoved = m_surfaceManager->m_standRemoved;
+        if (m_surfaceManager->m_wavefronts.size() <= beforeStand || standRemoved == nullptr ||
+            !m_surfaceManager->m_wavefronts.contains(standRemoved)){
             QMessageBox::warning(this, title, "The stand was not removed. Run Test Stand Astig Removal by hand.");
             return;
         }
         waitReady(60000);
-        avg = m_surfaceManager->m_wavefronts.back();       // AverageStandRemoved
+        avg = standRemoved;
+        m_surfTools->clickRow(m_surfaceManager->m_wavefronts.indexOf(avg));
         m_surfaceManager->writeWavefront(mirrorDir.filePath("AverageStandRemoved.wft"), avg, false);
+        // the record is complete: the next Abracadabra works as usual again
+        if (QCheckBox *dirs = ui->toolBar->findChild<QCheckBox *>("abracadabraDirections"))
+            dirs->setChecked(false);          // its toggled() stores the setting
         // ... and on to the record 0N.wft / .zrn / .jpg below
     }
 
