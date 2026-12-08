@@ -272,12 +272,12 @@ static void fillAnnularGap(cv::Mat &nulled, const wavefront &wf, double obs)
     }
 }
 
-// The pupil of the star test.  With annular Zernikes the metrics (RMS,
-// Strehl) only count rho >= the annulus; the star test showed the gap between
-// the hole and the annulus too, filled by fillAnnularGap's extrapolation, and so
-// looked worse than the Strehl beside it (AR2633: a real zone at the hole edge
-// is in that gap).  Now it shows the same pupil as the metrics.
-static cv::Mat starTestPupil(const wavefront &wf)
+// The pupil of the simulated tests.  With annular Zernikes the metrics (RMS,
+// Strehl) only count rho >= the annulus, the working part of the mirror; the
+// star test, Foucault and Ronchi showed the gap between the hole and the annulus
+// too, filled by fillAnnularGap's extrapolation, and so looked worse than the
+// Strehl beside them (AR2633: a real zone at the hole edge is in that gap).
+cv::Mat starTestPupil(const wavefront &wf)
 {
     cv::Mat m = wf.workMask.clone();
     mirrorDlg *md = mirrorDlg::get_Instance();

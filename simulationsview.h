@@ -37,6 +37,10 @@ namespace Ui {
 class SimulationsView;
 }
 
+// Pupil of the simulated tests (star test, Foucault, Ronchi): the wave front's
+// mask, and with annular Zernikes only the annulus, the working part of the mirror.
+cv::Mat starTestPupil(const wavefront &wf);
+
 class SimulationsView : public QWidget
 {
     Q_OBJECT

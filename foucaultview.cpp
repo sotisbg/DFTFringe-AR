@@ -410,7 +410,11 @@ QImage foucaultView::generateOpticalTestImage(OpticalTestType type, wavefront* w
     if (bAutoCollimate == false)
         md->doNull = false; // this is normal foucault/ronchi so we *don't* subtract the null (autcoCollimate ronchi or foucault mode will typically subtract the null)
 
+    // with annular Zernikes only the annulus, the working part of the mirror
+    cv::Mat savedMask = wf->workMask.clone();
+    wf->workMask = starTestPupil(*wf);
     cv::Mat surf_fft = sv->computeStarTest(s.heightMultiply * sv->nulledSurface(effectiveZ3), size, actualPad, true);
+    wf->workMask = savedMask;
 
     wf->InputZerns = originalZerns; // Restore state immediately
     md->doNull = oldDoNull;
