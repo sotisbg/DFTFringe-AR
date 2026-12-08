@@ -187,6 +187,7 @@ private slots:
 
 public slots:
     void rotateThese(double angle, QList<int> list);
+    void removeDemoWaveFronts();
     void createWaveFrontFromPhaseMap(cv::Mat phase, CircleOutline outside,
                                    CircleOutline center, const QString &name, WavefrontOrigin origin,
                                    QVector<std::vector<cv::Point> > polyArea= QVector<std::vector<cv::Point> >());

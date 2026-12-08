@@ -1176,6 +1176,21 @@ void SurfaceManager::SaveWavefronts(bool saveNulled){
     }
     QApplication::restoreOverrideCursor();
 }
+// The "Demo" wave front is only a placeholder shown while the list is empty.  It went away
+// only when it was the current row 0, so it could stay at the top of the list above the
+// real wave fronts.  Take it out (whatever row it is in) before a real one is added.
+// Not with deleteCurrent(): on an empty list that would make a new Demo.
+void SurfaceManager::removeDemoWaveFronts(){
+    for (int i = m_wavefronts.size() - 1; i >= 0; --i){
+        if (m_wavefronts[i]->m_origin != WavefrontOrigin::Demo)
+            continue;
+        emit deleteWavefront(i);
+        delete m_wavefronts[i];
+        m_wavefronts.removeAt(i);
+        if (m_currentNdx >= i && m_currentNdx > 0)
+            --m_currentNdx;
+    }
+}
 void SurfaceManager::createWaveFrontFromPhaseMap(cv::Mat phase, CircleOutline outside,
                                                CircleOutline center,
                                                const QString &name, WavefrontOrigin origin,
@@ -1201,14 +1216,9 @@ void SurfaceManager::createWaveFrontFromPhaseMap(cv::Mat phase, CircleOutline ou
 
     }
 
-    if (m_wavefronts.size() >0 && (m_currentNdx == 0 &&  m_wavefronts[0]->name == "Demo")){
-
-        wf = m_wavefronts[0];
-        emit nameChanged(wf->name, name);
-        wf->name = name;
-        wf->dirtyZerns = true;
-    }
-    else {
+    if (origin != WavefrontOrigin::Demo)
+        removeDemoWaveFronts();
+    {
         wf = new wavefront();
         m_wavefronts << wf;
 
@@ -1619,10 +1629,7 @@ bool SurfaceManager::loadWavefront(const QString &fileName){
     }
     wavefront *wf;
     spdlog::get("logger")->trace("loadWavefront()");
-    if (m_currentNdx == 0 &&  m_wavefronts[0]->name == "Demo"){
-        spdlog::get("logger")->trace("loadWavefront() delete current");
-        deleteCurrent();
-    }
+    removeDemoWaveFronts();
 
         wf = readWaveFront(fileName);
         m_wavefronts << wf;
