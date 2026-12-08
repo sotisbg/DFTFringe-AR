@@ -2078,7 +2078,9 @@ void MainWindow::on_actionAbracadabra_triggered()
         page->showWork->setChecked(false);
         AstigReportPdfName = mirrorDir.filePath("0" + numberText + " stand.pdf");
         const int beforeStand = m_surfaceManager->m_wavefronts.size();
+        m_surfaceManager->m_askUnbalancedRotations = false;   // 4 directions 45 deg apart leave coma unbalanced; the PDF says so
         m_surfaceManager->computeStandAstig(page, rotations);
+        m_surfaceManager->m_askUnbalancedRotations = true;
         delete page;
         qDeleteAll(rotations);
         if (m_surfaceManager->m_wavefronts.size() <= beforeStand){

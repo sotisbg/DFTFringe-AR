@@ -3421,7 +3421,8 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
             if (bal > 0.34)
                 poor += QString("%1 (m=%2): %3   ").arg(QString(ordName[m])).arg(m).arg(bal, 0, 'f', 2);
         }
-        if (!poor.isEmpty()){
+        // Abracadabra does not ask: the balance of every order is in the PDF anyway
+        if (!poor.isEmpty() && m_askUnbalancedRotations){
             if (QMessageBox::Yes != QMessageBox::question(0, tr("Unbalanced rotations"),
                     tr("These orders are not balanced by the rotations you chose (0.00 would be ideal):\n\n%1\n\n"
                        "A 0/90 deg pair balances astigmatism only - stand coma and trefoil stay in the result.\n"
