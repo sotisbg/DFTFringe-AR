@@ -912,11 +912,17 @@ void foucaultView::on_clearCenterCb_clicked()
         m_guiTimer.start(100);
 }
 void foucaultView::draw_ROC_Scale(){
-    // create 17 labels where each label is 5 steps apart.
+    // create 17 labels where each label is 5 steps apart.  Both sliders use
+    // the same step: l0..l16 right of the Ronchi slider, f0..f16 right of the
+    // Foucault slider.
     double step = getStep();
     for (int i = 0; i< 17; ++i){
         double val =  (i - 8) * step * 5;  // label slider every 5 steps.
-        findChild<QLabel *>(QString("l%1").arg(i))->setText(QString::number(val));
+        for (const char *prefix : {"l", "f"}){
+            QLabel *l = findChild<QLabel *>(QString("%1%2").arg(prefix).arg(i));
+            if (l)
+                l->setText(QString::number(val));
+        }
     }
 }
 
@@ -989,17 +995,20 @@ void foucaultView::on_ronchiOffsetSlider_valueChanged(int value)
 }
 
 // Auto collimation: put the knife where the Foucault image is flattest, i.e.
-// where the simulated defocus cancels the defocus of the surface.  The image
-// is drawn from Z3 - 3*Z8 (offset 0 = paraxial center of curvature) minus the
-// defocus of the offset, so the defocus term is zero - the surface at its best
-// (least RMS) focus - when defocusForOffsetMm(offset) == Z3 - 3*Z8.  With the
-// paraboloid nulled this is not offset 0, which is why the Foucault null sat
-// away from zero.  Only Foucault moves; Ronchi keeps its own offset.
+// where the simulated defocus cancels the defocus left on the surface.
+// generateOpticalTestImage() sets Z3 to Z3 - 3*Z8 and nulledSurface() takes
+// the defocus of the offset off that and removes the resulting Z3 term from
+// the data, so the defocus left in the image is 3*Z8 + defocusForOffsetMm():
+// the measured Z3 cancels out.  The null is where that is zero,
+// defocusForOffsetMm(offset) == -3*Z8.  (It aimed at Z3 - 3*Z8 before, which
+// put it 4.5 waves of the interferogram's defocus off: AR2634, 0.122 in
+// against 0.099 found by hand; -3*Z8 gives 0.100.)  Only Foucault moves;
+// Ronchi keeps its own offset.
 void foucaultView::on_nullPb_clicked()
 {
     if (m_wf == nullptr || m_wf->InputZerns.size() < 9)
         return;
-    const double target = m_wf->InputZerns[3] - 3. * m_wf->InputZerns[8];
+    const double target = -3. * m_wf->InputZerns[8];
     const bool moving = ui->movingSourceRb->isChecked();
     mirrorDlg *md = mirrorDlg::get_Instance();
 
