@@ -303,6 +303,7 @@ private:
     Ui::MainWindow *ui;
 
     bool loadFile(const QString &fileName);
+    void hideAbracadabraOk();
     void selectTool(const QString & tabName);
     void setCurrentFile(const QString &fileName);
     void updateRecentFileActions();

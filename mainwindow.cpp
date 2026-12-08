@@ -65,20 +65,6 @@
 
 using namespace QtConcurrent;
 
-// Hides the green "OK" of Abracadabra at the next click or key press anywhere in the program.
-class AbracadabraOkHider : public QObject
-{
-public:
-    AbracadabraOkHider(QAction *act, QObject *parent) : QObject(parent), m_act(act) {}
-protected:
-    bool eventFilter(QObject *, QEvent *e) override {
-        if ((e->type() == QEvent::MouseButtonPress || e->type() == QEvent::KeyPress) && m_act->isVisible())
-            m_act->setVisible(false);
-        return false;
-    }
-private:
-    QAction *m_act;
-};
 
 std::vector<wavefront*> g_wavefronts;
 int g_currentsurface = 0;
@@ -151,8 +137,21 @@ MainWindow::MainWindow(QWidget *parent) :
         ui->toolBar->insertWidget(ui->actionAbracadabra, spacer);
         QAction *okAct = ui->toolBar->insertWidget(ui->actionAbracadabra, ok);   // left of the button, which is the last one
         okAct->setObjectName("abracadabraOkAction");
-        okAct->setVisible(false);
-        qApp->installEventFilter(new AbracadabraOkHider(okAct, this));   // gone at the next click or key
+        okAct->setVisible(false);   // stays until a new interferogram is loaded (hideAbracadabraOk)
+
+        // Directions: today's folder becomes the next direction of a record (187-0, 187-45 ...)
+        QCheckBox *dirs = new QCheckBox("Directions", ui->toolBar);
+        dirs->setObjectName("abracadabraDirections");
+        dirs->setToolTip("Abracadabra takes today's folder as the next direction of a record taken in\n"
+                         "several directions: 187-0, 187-45, 187-90 ... (4 directions up to 135, 8 up to 315).\n"
+                         "Each direction is saved in its own folder as <angle>.wft.  After the last one the\n"
+                         "stand is removed and the record is saved as 0187.wft / .zrn / .jpg as usual.");
+        dirs->setStyleSheet("QCheckBox { font: bold 12px; padding: 0 6px; }");
+        dirs->setChecked(QSettings().value("abracadabra directions", false).toBool());
+        connect(dirs, &QCheckBox::toggled, this, [](bool on){
+            QSettings().setValue("abracadabra directions", on);
+        });
+        ui->toolBar->insertWidget(ui->actionAbracadabra, dirs);
     }
 
     ui->SelectOutSideOutline->setChecked(true);
@@ -622,8 +621,17 @@ void MainWindow::openRecentFile()
 }
 
 
+// The green "OK" of Abracadabra stays on until a new interferogram is loaded.
+void MainWindow::hideAbracadabraOk()
+{
+    QAction *okAction = ui->toolBar->findChild<QAction *>("abracadabraOkAction");
+    if (okAction)
+        okAction->setVisible(false);
+}
+
 bool MainWindow::loadFile(const QString &fileName)
 {
+    hideAbracadabraOk();
     m_igramArea->openImage(fileName);
     ui->SelectOutSideOutline->setChecked(true);
     setCurrentFile(fileName);
@@ -1531,6 +1539,7 @@ void MainWindow::batchProcess(QStringList fileList){
 
 void MainWindow::Batch_Process_Interferograms()
 {
+    hideAbracadabraOk();
     batchWiz = new batchIgramWizard(m_igramsToProcess, this,Qt::Window);
     batchConnections(true);
     //connect(batchIgramWizard::goPb, &QPushButton::pressed, this, &MainWindow::batchProcess);
@@ -1756,8 +1765,10 @@ void MainWindow::on_actionAbracadabra_triggered()
     for (const char *fmt : {"yyyyMMdd", "ddMMyyyy", "MMddyyyy", "yyMMdd", "ddMMyy"})
         todayKeys << today.toString(fmt);
     QRegularExpression digitsOnly("^\\d+$");
+    // a record taken in several directions: "<number>-<angle>" (186-0, 186-45 ... 186-315)
+    QRegularExpression numberAngle("^(\\d+)-(\\d+)$");
     auto isIgramFolderName = [&](const QString &name){
-        if (digitsOnly.match(name).hasMatch())
+        if (digitsOnly.match(name).hasMatch() || numberAngle.match(name).hasMatch())
             return true;
         QString digits = name;
         digits.remove(QRegularExpression("\\D"));
@@ -1806,12 +1817,16 @@ void MainWindow::on_actionAbracadabra_triggered()
     bool known = false;        // the folder with the interferograms was found directly
     bool inPlace = false;      // ... and it keeps its name (it is a number already)
     bool ownNumber = false;    // ... and its number is its name
+    QString angleText;         // ... and it is one direction of a record ("186-45": "45")
     if (!mirrorPath.isEmpty() && mirrorPath != "." && QDir(mirrorPath).exists() &&
         !listIgrams(mirrorPath).isEmpty()){
         dateDir = QFileInfo(mirrorPath);
         haveDate = known = true;
         ownNumber = digitsOnly.match(dateDir.fileName()).hasMatch();
-        inPlace = ownNumber;       // a date folder (any date) gets the next number, as before
+        QRegularExpressionMatch na = numberAngle.match(dateDir.fileName());
+        if (na.hasMatch())
+            angleText = na.captured(2);
+        inPlace = ownNumber || !angleText.isEmpty();   // a date folder (any date) gets the next number, as before
         QDir up(mirrorPath);
         if (up.cdUp())
             mirrorPath = up.absolutePath();
@@ -1829,6 +1844,7 @@ void MainWindow::on_actionAbracadabra_triggered()
 
     // 2. numbered sub folders and today's folder
     int maxNum = -1;
+    QMap<int, QList<int>> seriesAngles;   // records taken in directions: number -> angles done
     auto created = [](const QFileInfo &fi){
         return fi.birthTime().isValid() ? fi.birthTime() : fi.lastModified();
     };
@@ -1836,6 +1852,13 @@ void MainWindow::on_actionAbracadabra_triggered()
     for (const QFileInfo &fi : subdirs){
         if (digitsOnly.match(fi.fileName()).hasMatch()){
             maxNum = qMax(maxNum, fi.fileName().toInt());
+            continue;
+        }
+        // "186-0" ... "186-315": number 186 is taken, and the folder is not a new one
+        QRegularExpressionMatch na = numberAngle.match(fi.fileName());
+        if (na.hasMatch()){
+            maxNum = qMax(maxNum, na.captured(1).toInt());
+            seriesAngles[na.captured(1).toInt()] << na.captured(2).toInt();
             continue;
         }
         if (known)
@@ -1860,8 +1883,33 @@ void MainWindow::on_actionAbracadabra_triggered()
                              QDir::toNativeSeparators(mirrorPath));
         return;
     }
-    const int number = ownNumber ? dateDir.fileName().toInt() : (maxNum < 0 ? 0 : maxNum + 1);
+    // "Directions" next to the button: today's folder becomes the next direction of the open
+    // record (the newest N-angle series without its 0N.wft yet), else direction 0 of a new one.
+    // Directions are 45 deg apart: 4 of them end at 135, 8 at 315.
+    if (!inPlace && settings.value("abracadabra directions", false).toBool()){
+        int series = -1, nextAngle = 0;
+        if (!seriesAngles.isEmpty()){
+            const int last = seriesAngles.lastKey();
+            const QList<int> &done = seriesAngles[last];
+            const int maxAngle = *std::max_element(done.begin(), done.end());
+            if (!QFileInfo::exists(mirrorDir.filePath("0" + QString::number(last) + ".wft")) && maxAngle < 315){
+                series = last;
+                nextAngle = maxAngle + 45;
+            }
+        }
+        if (series < 0)
+            series = maxNum < 0 ? 0 : maxNum + 1;
+        angleText = QString::number(nextAngle);
+        ownNumber = false;
+        maxNum = series - 1;          // so that the number below is the series
+    }
+    const bool direction = !angleText.isEmpty();
+    const int number = ownNumber ? dateDir.fileName().toInt()
+                     : (direction && inPlace) ? numberAngle.match(dateDir.fileName()).captured(1).toInt()
+                     : (maxNum < 0 ? 0 : maxNum + 1);
     const QString numberText = QString::number(number);
+    // the name the folder ends up with: "187", or "187-45" for a direction
+    const QString folderName = (direction && !inPlace) ? numberText + "-" + angleText : numberText;
     if (listIgrams(dateDir.absoluteFilePath()).isEmpty()){
         QMessageBox::warning(this, title, "There are no interferograms in\n" +
                              QDir::toNativeSeparators(dateDir.absoluteFilePath()));
@@ -1875,12 +1923,12 @@ void MainWindow::on_actionAbracadabra_triggered()
         return;
 
     // 3. rename (not when the folder already has its number or is not named as a date)
-    if (!inPlace && !mirrorDir.rename(dateDir.fileName(), numberText)){
+    if (!inPlace && !mirrorDir.rename(dateDir.fileName(), folderName)){
         QMessageBox::warning(this, title, QString("Could not rename \"%1\" to \"%2\". Is the folder open in another program?")
-                             .arg(dateDir.fileName(), numberText));
+                             .arg(dateDir.fileName(), folderName));
         return;
     }
-    const QString igramDir = inPlace ? dateDir.absoluteFilePath() : mirrorDir.filePath(numberText);
+    const QString igramDir = inPlace ? dateDir.absoluteFilePath() : mirrorDir.filePath(folderName);
     const QStringList igrams = listIgrams(igramDir);
 
     // wait until the surfaces are made and the surface tools are enabled again
@@ -1982,6 +2030,66 @@ void MainWindow::on_actionAbracadabra_triggered()
     waitReady(60000);
     wavefront *avg = m_surfaceManager->m_wavefronts.back();
     const QString record = "0" + numberText;     // 0 + number of the folder; the name in the list stays "Average"
+
+    // one direction of a record ("186-45"): the wave front goes into its own folder as
+    // "45.wft", next to Accuracy.pdf; no Zernike file, no difference to the previous record
+    // (that is for the whole record, after the stand removal)
+    if (direction){
+        const QString dirWft = QDir(igramDir).filePath(angleText + ".wft");
+        if (QFile::exists(dirWft) &&
+            QMessageBox::question(this, title, QDir::toNativeSeparators(dirWft) + " exists. Overwrite?") != QMessageBox::Yes)
+            return;
+        m_surfaceManager->writeWavefront(dirWft, avg, false);
+        waitReady(30000);
+        activateWindow();
+        m_surfTools->clickRow(m_surfaceManager->m_wavefronts.indexOf(avg));
+        statusBar()->showMessage("Abracadabra: done, " + QDir::toNativeSeparators(dirWft) + " saved");
+        const QString dirName = QFileInfo(igramDir).fileName();
+        if (accPdf.isEmpty() || !skipped.isEmpty())
+            QMessageBox::warning(this, title, QString("%1 interferograms, %2 far out removed, %3 averaged.\nSaved %4")
+                                 .arg(igrams.size() - skipped.size()).arg(removed).arg(made.size())
+                                 .arg(QDir::toNativeSeparators(dirWft)) +
+                                 (accPdf.isEmpty() ? QString("\n\nAccuracy.pdf could not be saved.") : QString()) + skippedText);
+        else
+            showOk(QString("OK  %1/%2.wft: %3 averaged, %4 removed").arg(dirName, angleText)
+                   .arg(made.size()).arg(removed) +
+                   (reused ? QString(", %1 already processed").arg(reused) : QString()));
+
+        // the last direction: 315 ends 8 directions; after 135 ask whether 4 more follow
+        const int angle = angleText.toInt();
+        bool last = (angle == 315);
+        if (angle == 135 && !QDir(mirrorDir.filePath(numberText + "-180")).exists())
+            last = QMessageBox::question(this, title,
+                       QString("Directions 0, 45, 90 and 135 of record %1 are done.\n\n"
+                               "Yes: remove the stand and save the record 0%1 now (4 directions).\n"
+                               "No: 4 more directions follow (180 ... 315).").arg(numberText)) == QMessageBox::Yes;
+        if (!last)
+            return;
+
+        // stand removal over all directions of this record, as the wizard does it
+        QList<rotationDef *> rotations;
+        const bool ccw = settings.value("stand astig ccw", true).toBool();
+        for (int a = 0; a <= 315; a += 45){
+            const QString f = mirrorDir.filePath(QString("%1-%2/%2.wft").arg(numberText).arg(a));
+            if (QFile::exists(f))
+                rotations << new rotationDef(f, ccw ? -a : a);
+        }
+        define_input *page = new define_input(nullptr);
+        page->showWork->setChecked(false);
+        AstigReportPdfName = mirrorDir.filePath("0" + numberText + " stand.pdf");
+        const int beforeStand = m_surfaceManager->m_wavefronts.size();
+        m_surfaceManager->computeStandAstig(page, rotations);
+        delete page;
+        qDeleteAll(rotations);
+        if (m_surfaceManager->m_wavefronts.size() <= beforeStand){
+            QMessageBox::warning(this, title, "The stand was not removed. Run Test Stand Astig Removal by hand.");
+            return;
+        }
+        waitReady(60000);
+        avg = m_surfaceManager->m_wavefronts.back();       // AverageStandRemoved
+        m_surfaceManager->writeWavefront(mirrorDir.filePath("AverageStandRemoved.wft"), avg, false);
+        // ... and on to the record 0N.wft / .zrn / .jpg below
+    }
 
     // 7. wave front and Zernike file with the same number, in the mirror folder
     const QString wftPath = mirrorDir.filePath(record + ".wft");
@@ -2776,6 +2884,7 @@ QString MainWindow::load_from_url(){
 
 void MainWindow::on_actionLive_view_triggered()
 {
+    hideAbracadabraOk();
     if (!m_viewDlg) {
             if (!m_liveViewRMSTimer){
                 m_liveViewRMSTimer = new QTimer();
