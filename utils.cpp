@@ -333,7 +333,13 @@ void CropGaussianBlur(const cv::Mat &in_, cv::Mat &out, int kernelSize, const Ci
 // need blurring at all: fit it (piston, tilt, defocus, primary and secondary
 // spherical, astigmatism, coma), blur only what is left and add the shape back
 // unblurred.  The change made at the edge then stays at the noise level
-// (0.014 waves) whatever the defocus.  Same mask as CropGaussianBlur().
+// (0.014 waves) whatever the defocus.
+// Pixels that are exactly 0 are no data, as everywhere in DFTFringe, and are
+// left out of both the fit and the blur.  With annular Zernikes
+// null_unwrapped() leaves the ring between the obstruction of the wave front
+// and the larger annulus at 0 (AR2634: 137 px against 47.2% = 151 px); taken
+// as data it bent the fit and pulled both edges (5% blur, 30 waves of defocus:
+// 8.8 waves rms next to the hole, 0.73 at the outer edge, against 0.01/0.02).
 void CropGaussianBlurDetrended(const cv::Mat &in, cv::Mat &out, int kernelSize, const CircleOutline &outside, const CircleOutline &center)
 {
     const int height = in.rows;
@@ -352,21 +358,26 @@ void CropGaussianBlurDetrended(const cv::Mat &in, cv::Mat &out, int kernelSize, 
         b[0] = 1.; b[1] = X; b[2] = Y; b[3] = r2; b[4] = r2 * r2; b[5] = r2 * r2 * r2;
         b[6] = X * X - Y * Y; b[7] = 2. * X * Y; b[8] = X * r2; b[9] = Y * r2;
     };
-    auto inside = [&](int x, int y){
-        if ((cx - x) * (cx - x) + (cy - y) * (cy - y) > outR2)
-            return false;
-        if (center.m_radius > 0 && (icx - x) * (icx - x) + (icy - y) * (icy - y) <= inR2)
-            return false;
-        return true;
-    };
+    // same mask as CropGaussianBlur(), less the pixels without data
+    cv::Mat valid = cv::Mat::zeros(height, width, CV_8U);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x){
+            if ((cx - x) * (cx - x) + (cy - y) * (cy - y) > outR2)
+                continue;
+            if (center.m_radius > 0 && (icx - x) * (icx - x) + (icy - y) * (icy - y) <= inR2)
+                continue;
+            if (in.at<double>(y, x) == 0.)
+                continue;
+            valid.at<uchar>(y, x) = 1;
+        }
 
-    // least squares fit of the smooth shape over the mask (normal equations)
+    // least squares fit of the smooth shape over the valid pixels (normal equations)
     cv::Mat A = cv::Mat::zeros(NT, NT, CV_64F), B = cv::Mat::zeros(NT, 1, CV_64F);
     double b[NT];
     int cnt = 0;
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x){
-            if (!inside(x, y))
+            if (!valid.at<uchar>(y, x))
                 continue;
             basis(x, y, b);
             double v = in.at<double>(y, x);
@@ -383,7 +394,10 @@ void CropGaussianBlurDetrended(const cv::Mat &in, cv::Mat &out, int kernelSize, 
         return;
     }
 
-    cv::Mat smooth = cv::Mat::zeros(height, width, CV_64F);
+    // residual on the valid pixels, 0 elsewhere; blur it normalized by the
+    // blurred mask (as CropGaussianBlur does), so only valid pixels count
+    cv::Mat smooth(height, width, CV_64F), resid = cv::Mat::zeros(height, width, CV_64F);
+    cv::Mat weight(height, width, CV_64F, cv::Scalar(1e-5));
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x){
             basis(x, y, b);
@@ -391,13 +405,16 @@ void CropGaussianBlurDetrended(const cv::Mat &in, cv::Mat &out, int kernelSize, 
             for (int i = 0; i < NT; ++i)
                 s += c.at<double>(i) * b[i];
             smooth.at<double>(y, x) = s;
+            if (valid.at<uchar>(y, x)){
+                resid.at<double>(y, x) = in.at<double>(y, x) - s;
+                weight.at<double>(y, x) = 1.;
+            }
         }
-
-    cv::Mat blurred;
-    CropGaussianBlur(cv::Mat(in - smooth), blurred, kernelSize, outside, center);
-    out = blurred + smooth;
+    cv::GaussianBlur(resid, resid, cv::Size(kernelSize, kernelSize), 0);
+    cv::GaussianBlur(weight, weight, cv::Size(kernelSize, kernelSize), 0);
+    out = cv::Mat::zeros(height, width, CV_64F);
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x)
-            if (!inside(x, y))
-                out.at<double>(y, x) = 0;   // as CropGaussianBlur leaves it
+            if (valid.at<uchar>(y, x))
+                out.at<double>(y, x) = smooth.at<double>(y, x) + resid.at<double>(y, x) / weight.at<double>(y, x);
 }
