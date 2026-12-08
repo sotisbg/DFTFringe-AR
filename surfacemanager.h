@@ -169,7 +169,6 @@ private slots:
     void outsideMaskValue(int val);
     void surfaceSmoothGBEnabled(bool b);
     void surfaceSmoothGBValue(double value);
-    void computeZerns();
     void surfaceGenFinished();
     void deleteWaveFronts(QList<int> list);
     void averageWavefrontIndices(QList<int> list);
@@ -187,6 +186,7 @@ private slots:
     void defocusSetup();
 
 public slots:
+    void computeZerns();   // public: Abracadabra Directions recomputes after giving the enables back
     void rotateThese(double angle, QList<int> list);
     void removeDemoWaveFronts();
     void createWaveFrontFromPhaseMap(cv::Mat phase, CircleOutline outside,
