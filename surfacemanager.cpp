@@ -3203,7 +3203,7 @@ static QString metricRemovedTerms(surfaceAnalysisTools *tools){
 // same smoothing (that is what tells the report which entry applies and
 // whether the wavefront is still the one the estimate was made for).
 //
-// Rotationally symmetric errors (reference sphere, null, RoC) end up in
+// Rotationally symmetric errors (of the Bath interferometer itself, null, RoC) end up in
 // Stand and Mirror alike and cannot be seen here at all.
 void SurfaceManager::computeRotationNoise(const QList<wavefront *> &inputs, const std::vector<double> &anglesDeg,
                                           wavefront *avg, const QString &dropped){
@@ -4603,8 +4603,8 @@ void SurfaceManager::report(){
                             "well that noise is known from %1 rotations (+/- %2%). Test errors fixed in the "
                             "lab that are not rotationally symmetric are removed with the stand.</td></tr>")
                 .arg(rn.n).arg(100. / sqrt(2. * qMax(1, rn.n - 2)), 0, 'f', 0);
-        accuracy += "<tr><td>Not included</td><td><i>Rotationally symmetric test errors (Bath reference, "
-                    "null error from RoC/diameter). Detail finer than the "
+        accuracy += "<tr><td>Not included</td><td><i>Rotationally symmetric test errors (of the Bath "
+                    "interferometer itself, and null error from RoC/diameter). Detail finer than the "
                     "resolution of the interferogram processing (fine zones, micro roughness) is not "
                     "in the RMS at all.</i></td></tr>";
     }
