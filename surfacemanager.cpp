@@ -458,7 +458,7 @@ void SurfaceManager::generateSurfacefromWavefront(wavefront * wf){
             //std::chrono::milliseconds ms = std::chrono::duration_cast< std::chrono::milliseconds >(
             //    std::chrono::system_clock::now().time_since_epoch());
 
-            CropGaussianBlur(wf->nulledData, wf->workData, gaussianRad, wf->m_outside, wf->m_inside);
+            CropGaussianBlur(wf->nulledData, wf->workData, gaussianRad, wf->m_outside, workingInside(*wf));
 
             //std::chrono::milliseconds ms2 = std::chrono::duration_cast< std::chrono::milliseconds >(
             //    std::chrono::system_clock::now().time_since_epoch());
@@ -741,6 +741,13 @@ void SurfaceManager::makeMask(wavefront *wf, bool useInsideCircle){
         cv::Mat m = wf->workMask;
         circle(m,cv::Point((m.cols-1)/2,(m.cols-1)/2),r, cv::Scalar(0),-1);
     }
+
+    // with annular Zernikes the map, RMS and Strehl are only of the annulus, the
+    // working area: the ring between the hole and the annulus has no nulled data
+    // (null_unwrapped leaves it 0) and was counted as zeros.  Like the obstruction
+    // above, only the work mask: the data mask stays the whole mirror.
+    if (useInsideCircle)
+        cutToWorkingArea(wf->workMask, *wf);
 
     if (Settings2::showMask())
         showData("surface manager mask",mask);
@@ -3225,6 +3232,7 @@ void SurfaceManager::computeRotationNoise(const QList<wavefront *> &inputs, cons
     cv::Mat_<uint8_t> outerMask = mirror.mask.clone();
     makeMask(&mirror, true);
     cv::Mat valid = mirror.mask.clone();
+    cutToWorkingArea(valid, mirror);      // the annulus, as the metrics
 
     // rotate(wf, mask, angle) is what counter rotated input i, so -angle
     // turns the mirror back to where it sat for that measurement.
@@ -3304,12 +3312,12 @@ void SurfaceManager::computeRotationNoise(const QList<wavefront *> &inputs, cons
         double s = 0.;
         cv::Mat blurred;
         for (int i = 0; i < N; ++i){
-            CropGaussianBlur(noise[i], blurred, gaussianRad, avg->m_outside, avg->m_inside);
+            CropGaussianBlur(noise[i], blurred, gaussianRad, avg->m_outside, workingInside(*avg));
             cv::Scalar mean, sd;
             cv::meanStdDev(blurred, mean, sd, valid);
             s += pow(sd.val[0] * md->lambda, 2);
         }
-        CropGaussianBlur(avgNulled, blurred, gaussianRad, avg->m_outside, avg->m_inside);
+        CropGaussianBlur(avgNulled, blurred, gaussianRad, avg->m_outside, workingInside(*avg));
         cv::Scalar mean, sd;
         cv::meanStdDev(blurred, mean, sd, avg->workMask);
         rn.blurPct.push_back(gb);

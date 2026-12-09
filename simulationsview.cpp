@@ -277,16 +277,47 @@ static void fillAnnularGap(cv::Mat &nulled, const wavefront &wf, double obs)
 // star test, Foucault and Ronchi showed the gap between the hole and the annulus
 // too, filled by fillAnnularGap's extrapolation, and so looked worse than the
 // Strehl beside them (AR2633: a real zone at the hole edge is in that gap).
+// Radius in pixels where the annulus starts, 0 without annular Zernikes.
+static double workingInnerRadius(const wavefront &wf)
+{
+    mirrorDlg *md = mirrorDlg::get_Instance();
+    if (!md->m_useAnnular || md->isEllipse())
+        return 0.;
+    return md->annularObsPercentClear() * wf.m_outside.m_radius;
+}
+
+void cutToWorkingArea(cv::Mat &mask, const wavefront &wf)
+{
+    const double r = workingInnerRadius(wf);
+    if (r <= 0. || mask.empty())
+        return;
+    // the same pixels CropGaussianBlur leaves out for workingInside(): d <= r
+    const double cx = wf.m_outside.m_center.x(), cy = wf.m_outside.m_center.y();
+    const double r2 = r * r;
+    for (int y = 0; y < mask.rows; ++y){
+        const double dy2 = (y - cy) * (y - cy);
+        if (dy2 > r2)
+            continue;
+        uchar *row = mask.ptr<uchar>(y);
+        for (int x = 0; x < mask.cols; ++x)
+            if ((x - cx) * (x - cx) + dy2 <= r2)
+                row[x * mask.channels()] = 0;
+    }
+}
+
+CircleOutline workingInside(const wavefront &wf)
+{
+    const double r = workingInnerRadius(wf);
+    if (r <= wf.m_inside.m_radius + 1)
+        return wf.m_inside;
+    // CropGaussianBlur leaves out d <= radius + 1
+    return CircleOutline(wf.m_outside.m_center, r - 1.);
+}
+
 cv::Mat starTestPupil(const wavefront &wf)
 {
     cv::Mat m = wf.workMask.clone();
-    mirrorDlg *md = mirrorDlg::get_Instance();
-    if (!md->m_useAnnular || m.empty())
-        return m;
-    double r = md->annularObsPercentClear() * wf.m_outside.m_radius;
-    if (r > 0)
-        cv::circle(m, cv::Point(qRound(wf.m_outside.m_center.x()), qRound(wf.m_outside.m_center.y())),
-                   qRound(r), cv::Scalar(0), -1);
+    cutToWorkingArea(m, wf);
     return m;
 }
 
@@ -322,7 +353,7 @@ cv::Mat SimulationsView::nulledSurface(double defocus){
         ++blurRad;
         // Blur only the detail: the defocus of the knife/grating offset is
         // steep at the edge and a plain masked blur bent the last pixels.
-        CropGaussianBlurDetrended(nulled_surface, nulled_surface, blurRad, m_wf->m_outside, m_wf->m_inside);
+        CropGaussianBlurDetrended(nulled_surface, nulled_surface, blurRad, m_wf->m_outside, workingInside(*m_wf));
     }
 
     nulled_surface  *= M2PI * md->lambda/outputLambda;

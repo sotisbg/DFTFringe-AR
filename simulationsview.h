@@ -37,8 +37,17 @@ namespace Ui {
 class SimulationsView;
 }
 
+// The working area of the mirror.  Outside it ends at the outline (already the
+// reduced aperture: the DFT is cut at outline - reduction).  Inside, with annular
+// Zernikes, at the annulus (annularObsPercentClear() of the outline), else at the
+// hole.  The ring between the hole and the annulus is left out of everything:
+// map, RMS, Strehl, blur, noise and the simulations.
+// cutToWorkingArea() zeroes the inner ring in a mask; workingInside() is the
+// inner circle to hand to CropGaussianBlur.
+void cutToWorkingArea(cv::Mat &mask, const wavefront &wf);
+CircleOutline workingInside(const wavefront &wf);
 // Pupil of the simulated tests (star test, Foucault, Ronchi): the wave front's
-// mask, and with annular Zernikes only the annulus, the working part of the mirror.
+// work mask cut to the working area.
 cv::Mat starTestPupil(const wavefront &wf);
 
 class SimulationsView : public QWidget
