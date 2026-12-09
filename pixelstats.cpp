@@ -324,7 +324,7 @@ pixelStats::pixelStats(QWidget *parent) :
         m_capPct->setDecimals(1);
         m_capPct->setSingleStep(0.5);
         m_capPct->setSuffix(" %");
-        m_capPct->setValue(set.value("pixel histogram cap pct", 1.5).toDouble());
+        m_capPct->setValue(set.value("pixel histogram cap pct", 5.).toDouble());
         m_capPct->setToolTip("Never more than this share of the pixels outside a line, on either side.");
         bl->addWidget(l1);
         bl->addWidget(m_peakPct);
