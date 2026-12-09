@@ -35,6 +35,11 @@ foucaultView::foucaultView(QWidget *parent, SurfaceManager *sm) :
         ui->ronchiOffsetSb->setValue(ronchiOffset);
         ui->ronchiOffsetSb->blockSignals(false);
     }
+    // AR: auto collimation is on at the start (2x surface height with it, as
+    // on_autocollimation_clicked() sets).
+    ui->autocollimation->setChecked(true);
+    ui->h2x->setChecked(true);
+    heightMultiply = 2;
     ui->nullPb->setEnabled(ui->autocollimation->isChecked());
     if (ui->useMM->isChecked()){
         on_useMM_clicked(true);
@@ -310,6 +315,16 @@ void foucaultView::setSurface(wavefront *wf){
     double offset = set.value("foucault roc offset", 0.).toDouble();
     m_wf = wf;
     mirrorDlg *md = mirrorDlg::get_Instance();
+    // A new mirror (or the first one since the start) starts with the knife at
+    // zero and the grating 6 bands outside focus; another wave front of the
+    // same mirror keeps what was set.
+    const bool newMirror = md->roc != m_lastRoc || md->diameter != m_lastDiameter;
+    if (newMirror){
+        m_lastRoc = md->roc;
+        m_lastDiameter = md->diameter;
+        offset = 0.;
+        set.setValue("foucault roc offset", offset);
+    }
     double rad = md->diameter/2.;
     double FL = md->roc/2.;
     double mul = (ui->useMM->isChecked()) ? 1. : 1/25.4;
@@ -322,14 +337,21 @@ void foucaultView::setSurface(wavefront *wf){
     ui->rocOffsetSb->blockSignals(false);
     on_autoStepSize_clicked(ui->autoStepSize->isChecked());
     setSliderFromOffset(ui->rocOffsetSlider, ui->rocOffsetSb->value());
-    setSliderFromOffset(ui->ronchiOffsetSlider, ui->ronchiOffsetSb->value());
+    if (newMirror){
+        ui->ronchiOffsetSlider->blockSignals(true);
+        ui->ronchiOffsetSlider->setValue(24);    // 6 bands, 4 steps a band
+        ui->ronchiOffsetSlider->blockSignals(false);
+        keepRonchiBands();
+    }
+    else
+        setSliderFromOffset(ui->ronchiOffsetSlider, ui->ronchiOffsetSb->value());
     needsDrawing = true;
 }
 
-// Both sliders share the scale drawn between them: one step = getStep().
+// The Foucault slider steps by getStep(), the Ronchi slider by getRonchiStep().
 void foucaultView::setSliderFromOffset(QSlider *slider, double offset)
 {
-    double step = getStep();
+    double step = (slider == ui->ronchiOffsetSlider) ? getRonchiStep() : getStep();
     int pos = (step != 0.) ? qRound(offset / step) : 0;
     slider->blockSignals(true);
     slider->setValue(qBound(slider->minimum(), pos, slider->maximum()));
@@ -742,11 +764,13 @@ void foucaultView::on_lpiSb_valueChanged(double arg1)
 
 void foucaultView::on_movingSourceRb_clicked(bool /*unused*/)
 {
+     keepRonchiBands();
      m_guiTimer.start(500);
 }
 
 void foucaultView::on_radioButton_2_clicked()
 {
+     keepRonchiBands();
      m_guiTimer.start(500);
 }
 
@@ -757,6 +781,9 @@ void foucaultView::on_knifeOnLeftCb_clicked()
 
 void foucaultView::on_lpiSb_editingFinished()
 {
+    // The Ronchi step follows the grating.
+    draw_ROC_Scale();
+    setSliderFromOffset(ui->ronchiOffsetSlider, ui->ronchiOffsetSb->value());
     m_guiTimer.start(500);
 }
 
@@ -809,6 +836,7 @@ void foucaultView::on_useMM_clicked(bool checked)
     //on_autoStepSize_clicked(ui->autoStepSize->isChecked());
          //qDebug() << "xx" << ui->rocStepSize->value();
          draw_ROC_Scale();
+    setSliderFromOffset(ui->ronchiOffsetSlider, ui->ronchiOffsetSb->value());
 
     m_guiTimer.start(500);
 
@@ -874,18 +902,21 @@ void foucaultView::on_scanPb_clicked()
 void foucaultView::on_h1x_clicked()
 {
     heightMultiply = 1;
+    keepRonchiBands();
     m_guiTimer.start(500);
 }
 
 void foucaultView::on_h2x_clicked()
 {
     heightMultiply = 2;
+    keepRonchiBands();
     m_guiTimer.start(500);
 }
 
 void foucaultView::on_h4x_clicked()
 {
     heightMultiply = 4;
+    keepRonchiBands();
     m_guiTimer.start(500);
 }
 
@@ -911,18 +942,58 @@ inline double foucaultView::getStep(){
                                             ui->rocStepSize->value();
 }
 
+// Grating offset that gives one Ronchi band across the mirror, in the offset's
+// unit.  defocusForOffsetMm() gives Z3 = o r^2 / (2 R^2) (halved for a fixed
+// source) and the image takes heightMultiply times the surface, so the PV of
+// the defocus is hm * o r^2 / (R^2 m), m = 1 moving, 2 fixed.  At f-number
+// R/D (as pixwidth in generateOpticalTestImage) that sweeps the grating by
+// 2 hm o D / (R m), so one band is o = R m pitch / (2 hm D): R pitch / D for
+// a fixed source at 1x, the usual Ronchi rule.  lpiSb is lines per inch or
+// per mm, as the offsets, so 1/lpi is the pitch in the offset's unit.
+double foucaultView::ronchiOffsetPerBand(){
+    mirrorDlg *md = mirrorDlg::get_Instance();
+    const double lpi = ui->lpiSb->value();
+    if (!(lpi > 0.) || !(md->diameter > 0.) || !(md->roc > 0.) || heightMultiply < 1)
+        return 0.;
+    const double m = ui->movingSourceRb->isChecked() ? 1. : 2.;
+    return md->roc * m / (lpi * 2. * heightMultiply * md->diameter);
+}
+
+// The Ronchi slider has a step of its own: a quarter of a band, so its 40
+// steps reach 10 bands either side.  It used the Foucault step (sagitta / 40),
+// which has nothing to do with the grating, and on a slow mirror could not
+// reach a single band: AR2632, 202 mm f/7.4, sagitta 1.7 mm.
+double foucaultView::getRonchiStep(){
+    const double band = ronchiOffsetPerBand();
+    if (!(band > 0.))
+        return getStep();
+    return qMax(0.001, round(1000. * band / 4.) / 1000.);
+}
+
+// After a change that moves the step (source, surface height, auto
+// collimation) keep the slider where it is, so the number of bands stays.
+void foucaultView::keepRonchiBands(){
+    draw_ROC_Scale();
+    const double offset = ui->ronchiOffsetSlider->value() * getRonchiStep();
+    ui->ronchiOffsetSb->blockSignals(true);
+    ui->ronchiOffsetSb->setValue(offset);
+    ui->ronchiOffsetSb->blockSignals(false);
+    QSettings().setValue("ronchi roc offset", offset);
+}
+
 void foucaultView::on_clearCenterCb_clicked()
 {
         m_guiTimer.start(100);
 }
 void foucaultView::draw_ROC_Scale(){
-    // create 17 labels where each label is 5 steps apart.  Both sliders use
-    // the same step: l0..l16 right of the Ronchi slider, f0..f16 right of the
-    // Foucault slider.
-    double step = getStep();
+    // create 17 labels where each label is 5 steps apart: l0..l16 right of the
+    // Ronchi slider (Ronchi step), f0..f16 right of the Foucault slider.
+    const double fStep = getStep();
+    const double rStep = getRonchiStep();
     for (int i = 0; i< 17; ++i){
-        double val =  (i - 8) * step * 5;  // label slider every 5 steps.
         for (const char *prefix : {"l", "f"}){
+            const double step = (prefix[0] == 'l') ? rStep : fStep;
+            double val =  (i - 8) * step * 5;  // label slider every 5 steps.
             QLabel *l = findChild<QLabel *>(QString("%1%2").arg(prefix).arg(i));
             if (l)
                 l->setText(QString::number(val));
@@ -991,7 +1062,7 @@ void foucaultView::on_ronchiOffsetSb_editingFinished()
 
 void foucaultView::on_ronchiOffsetSlider_valueChanged(int value)
 {
-    double offset = value * getStep();
+    double offset = value * getRonchiStep();
     QSettings set;
     set.setValue("ronchi roc offset", offset);
     ui->ronchiOffsetSb->setValue(offset);
@@ -1080,6 +1151,7 @@ void foucaultView::on_autocollimation_clicked(bool checked)
     else
         ui->h1x->setChecked(true);
     heightMultiply = checked ? 2 : 1;
+    keepRonchiBands();
     ui->nullPb->setEnabled(checked);
     on_makePb_clicked();
 }

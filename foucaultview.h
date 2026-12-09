@@ -120,6 +120,11 @@ private:
     explicit foucaultView(QWidget *parent = 0, SurfaceManager *sm = 0);
     cv::Mat compute_star_test(int pupil_size, double defocus, double pad, bool use_OPD);
     double getStep();
+    double getRonchiStep();
+    double ronchiOffsetPerBand();
+    void keepRonchiBands();
+    double m_lastRoc = 0.;      // the mirror the default offsets were set for
+    double m_lastDiameter = 0.;
     void draw_ROC_Scale();
     void setSliderFromOffset(QSlider *slider, double offset);
     OpticalTestSettings currentSettings();
