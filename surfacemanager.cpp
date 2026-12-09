@@ -4491,11 +4491,9 @@ void SurfaceManager::report(){
     QString accuracy = "<p><br><table border='1' width='100%'><tr><th colspan='2'><h2>Accuracy / reliability</h2></th></tr>";
     const RotationNoise &rn = wf->rotationNoise;
     QString strehlRange;
-    if (!rn.valid){
-        accuracy += "<tr><td colspan='2'>Noise estimate not available: it needs a stand removal "
-                    "(rotation average) of at least 4 rotations.</td></tr>";
-    }
-    else {
+    // With no noise estimate (no rotation average of 4 or more) the section
+    // is left out altogether - see accuracy.clear() below.
+    if (rn.valid){
         auto strehl = [](double rmsWaves){ return exp(-pow(2. * M_PI * rmsWaves, 2)); };
         double rmsNm = wf->std * outputLambda;
         auto nmText = [](double nm){
@@ -4609,7 +4607,54 @@ void SurfaceManager::report(){
                     "in the RMS at all.</i></td></tr>";
     }
     accuracy += "</table></p>";
+    if (!rn.valid)
+        accuracy.clear();
     html.replace("%STREHL_RANGE%", strehlRange);
+
+    // How to read the section above, at the end of the report - only when the
+    // section has figures to read.  Entities, not UTF-8, for the math signs.
+    QString accuracyGuide;
+    if (rn.valid){
+        auto row = [](const QString &term, const QString &text){
+            return "<tr><td width='28%'><b>" + term + "</b></td><td>" + text + "</td></tr>";
+        };
+        accuracyGuide =
+            "<p style=\"page-break-before:always\"><br></p>"
+            "<h2>How to read the \"Accuracy / reliability\" section</h2>"
+            "<p>Every interferometric measurement contains some noise besides the shape of the mirror: "
+            "air turbulence, vibration, the mirror sitting slightly differently on its support. "
+            "Noise always adds to the measured RMS, so the mirror itself is slightly better.</p>"
+            "<table border='1' width='100%' cellspacing='0' cellpadding='6'>"
+            + row("Rotations in the average",
+                  "The mirror is measured in several positions, rotated relative to the test stand. "
+                  "Errors of the test setup stay fixed while the mirror turns, so they are separated and "
+                  "removed (the standard rotation test). What is left is the noise of each measurement.")
+            + row("Smoothing",
+                  "The map shown may be lightly smoothed. The measured RMS and the noise next to it are for "
+                  "the map as shown. The noise removal is always done without smoothing, so the smoothing is "
+                  "not counted twice.")
+            + row("Noise of one rotation /<br>Noise floor of the average",
+                  "The noise of a single measurement, and the noise left in the average of N measurements, "
+                  "which is smaller by &#8730;N (the standard rule for averaging).")
+            + row("Measured RMS / Strehl",
+                  "The result as measured, with the noise still in it.")
+            + row("RMS / Strehl with the noise removed",
+                  "Noise and mirror error add in quadrature (the standard rule for independent errors), so "
+                  "the noise can be taken out:"
+                  "<p align='center'><i>RMS<sub>mirror</sub> = &#8730;(RMS<sub>measured</sub><sup>2</sup> "
+                  "&#8722; noise<sup>2</sup>)</i></p>"
+                  "The range shows how well the noise is known from the number of measurements, "
+                  "<i>1 / &#8730;(2&#183;(N &#8722; 2))</i> (standard statistical formula). When the range "
+                  "reaches a Strehl of 1.000, the remaining errors of the mirror are at the resolution limit "
+                  "of the test.")
+            + row("Deviating rotations",
+                  "Measurements noisier than 1.5&#215; the median, usually because the mirror sat slightly "
+                  "differently on its support. They are only marked and stay in the average, so nothing is "
+                  "discarded to improve the result.")
+            + row("Units",
+                  "All figures are wavefront error at the stated wavelength. The surface error is half of that.")
+            + "</table>";
+    }
 
     // zerenike values
     QString zerns("<p>This is a flat so no zernike values are computed.</p>");
@@ -4842,7 +4887,7 @@ void SurfaceManager::report(){
         imagesHtml.append("<table  style=\"page-break-before:always\" border = \"1\"><tr><th>Pixel Histogram and Slope error</th></tr> <tr><td> <img src = '" +
                            pixStat + "'></td></tr></table>");
     }
-    editor->setHtml(title + html + accuracy + zerns + imagesHtml +  tail);
+    editor->setHtml(title + html + accuracy + zerns + imagesHtml + accuracyGuide + tail);
     editor->print(&printer);
     if (dlg.ui->showPDF->isChecked()){
         QDesktopServices::openUrl(QUrl::fromLocalFile(dlg.fileName));
