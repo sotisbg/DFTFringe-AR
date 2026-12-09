@@ -395,25 +395,7 @@ MainWindow::MainWindow(QWidget *parent) :
     ui->showColorIgram->setChecked(settings.value("colorChannelShowColor", false).toBool());
 
     openWaveFrontonInit(args);
-    // Display the help overlay automatically on startup
-    // Find the label inside the dialog and update text
-    QLabel *lbl = m_helpOverlay->findChild<QLabel*>();
-    if (lbl) {
-        lbl->setText(getCurrentHotKeyHelp());
-    }
-    m_helpOverlay->adjustSize();
-
-    QRect screenGeometry = QGuiApplication::primaryScreen()->availableGeometry();
-    int x = (screenGeometry.width() - m_helpOverlay->width()) / 2;
-    int y = (screenGeometry.height() - m_helpOverlay->height()) / 2;
-    m_helpOverlay->move(x, y);
-
-    m_helpOverlay->show();
-    m_helpOverlay->raise();
-
-    QTimer::singleShot(5000, this, [this]() {
-        m_helpOverlay->hide();
-    });
+    // AR: the hot key help is no longer shown on startup; '/' still opens it.
 }
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
