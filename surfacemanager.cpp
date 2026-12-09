@@ -3658,7 +3658,14 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
     QList<wavefront *> rotated;
     QList<wavefront *> inputs;
     editor->append("<tr>");
-    int startingNdx = m_wavefronts.size() -1;
+    // The wave fronts in the list before the wizard: they stay.  Kept as pointers, not as the
+    // last row: loading the first input takes the Demo out of the list and every row after it
+    // moves up one, so "rows after startingNdx" left the first input (N-0/0.wft) in the list.
+    // The Demo is left out here: it is deleted, and a new wave front may get its address.
+    QList<wavefront *> beforeWizard;
+    for (int i = 0; i < m_wavefronts.size(); ++i)
+        if (m_wavefronts[i]->m_origin != WavefrontOrigin::Demo)
+            beforeWizard << m_wavefronts[i];
 
     // ---------------------------------------------------------------------
     // Pass 1.  Load every input first: the fit needs all rotations at once.
@@ -4226,8 +4233,8 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
      if (!wizPage->showWork->isChecked()){
          //Delete all work wavefronts except the overall average with stand removed.
          QList<int> deleteThese;
-         for (int i = m_wavefronts.size() -1; i > startingNdx; --i){
-             if (i != avgNdx)
+         for (int i = m_wavefronts.size() -1; i >= 0; --i){
+             if (m_wavefronts[i] != m_standRemoved && !beforeWizard.contains(m_wavefronts[i]))
                 deleteThese.append(i);
          }
          deleteWaveFronts(deleteThese);
