@@ -769,8 +769,11 @@ void SimulationsView::on_MakePB_clicked()
 
     }
 
-    // inside and outside on one scale, set by the defocus
-    int starHalfWidth = defocusHalfWidth(*m_wf, defocus, fftSize, 3);
+    // inside and outside on one scale, fixed at 10 waves of defocus (Z4 = 5):
+    // the disc grows with the waves as in the eyepiece (7 waves, the default,
+    // is 70% of the 10 wave disc).  Above 10 waves the scale follows the
+    // defocus so that the disc stays inside the frame.
+    int starHalfWidth = defocusHalfWidth(*m_wf, std::max(std::abs(defocus), 5.), fftSize, 3);
     cv::Mat inside = computeStarTest(nulledSurface(-defocus), fftSize, 3);
     cv::Mat t = fitStarTest(inside, wid,gamma, starHalfWidth);
     cv::putText(t,QString("-%1 waves inside").arg(2 * defocus, 0, 'f', 1).toStdString(),cv::Point(20,40),1,1.8,cv::Scalar(255, 255,255),2);
