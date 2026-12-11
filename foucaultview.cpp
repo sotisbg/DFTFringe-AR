@@ -1121,12 +1121,15 @@ void foucaultView::on_pushButton_clicked()
     m_sag = mul * (rad * rad) /( 4 * FL);
     m_sag = round(100 * m_sag)/100.;
     m_temp_sag = m_sag;
-    // A paraboloid nulls the zone h at h^2/R with a moving source and h^2/(2R) with a
-    // fixed one (defocusForOffsetMm() halves the defocus for a fixed source too).  The
-    // 70% zone has h^2 = r^2/2, so it is at the sag r^2/(2R) moving and at sag/2 fixed.
-    // It always took sag/2 before: with a moving source that is the 50% zone
-    // (AR2634: 0.185 in instead of 0.370 in).
-    double offset = ui->movingSourceRb->isChecked() ? m_sag : m_sag / 2.;
+    // A paraboloid nulls the zone h at h^2/(2R) with a moving source (the light
+    // goes back along the normals, and the normal of zone h meets the axis at
+    // R + h^2/(2R)) and at h^2/R with a fixed one.  m_sag = r^2/(2R) and the
+    // 70% zone has h^2 = r^2/2, so it is at sag/2 moving and at sag fixed.
+    // Checked in the simulation itself (11.12.2026, AR2629): the zone with zero
+    // slope of W = 6*Z8*rho^4 + 2*d*rho^2 is 70.7% for moving/sag/2 and for
+    // fixed/sag, the rim for moving/sag (what 2.14 put there by mistake) and 50%
+    // for fixed/sag/2.  The Null button (-3*Z8) lands on the same 70% zone.
+    double offset = ui->movingSourceRb->isChecked() ? m_sag / 2. : m_sag;
     QSettings set;
     set.setValue("foucault roc offset", offset);
     ui->rocOffsetSb->blockSignals(true);
