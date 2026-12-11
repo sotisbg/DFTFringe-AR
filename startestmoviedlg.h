@@ -16,6 +16,8 @@ public:
     explicit startestMovieDlg(SimulationsView *view);
     ~startestMovieDlg();
     void setImage(const QImage &image);
+    // largest |defocus| of the movie as a Zernike defocus (half the waves shown)
+    double maxDefocus() const;
     bool m_recording = false;
     int m_frameNumber = 0;
     int m_bright = 1;

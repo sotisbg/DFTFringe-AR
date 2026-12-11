@@ -472,10 +472,11 @@ int ee95percent(cv::Mat_<double> data){
     }
     return i;
 }
-cv::Mat fitStarTest(cv::Mat img, int size, double gamma){
-    int offset = (img.cols - 600)/2;
-    int ee = ee95percent(img);
-    offset = img.cols/2 - ee;
+// halfWidth > 0: crop to that half width (pixels of the FFT) around the center,
+// so that several images share one scale; 0: crop to the image's own 97% point.
+cv::Mat fitStarTest(cv::Mat img, int size, double gamma, int halfWidth = 0){
+    int ee = (halfWidth > 0) ? std::min(halfWidth, img.cols/2 - 1) : ee95percent(img);
+    int offset = img.cols/2 - ee;
     cv::Mat tmp;
     cv::pow(img,gamma,img);
     //showData("fff", img.clone(), false);
@@ -486,6 +487,33 @@ cv::Mat fitStarTest(cv::Mat img, int size, double gamma){
     cv::resize(t,t,cv::Size(size,size),0,0,cv::INTER_AREA);
     cv::flip(t,t,0);
     return t;
+}
+
+// One scale for the defocused star tests, from the defocus alone, as with one
+// eyepiece at the telescope: the inside and outside images (and the frames of
+// a movie) are then directly comparable.  Each image cropped to its own 97%
+// point (the old way) put them on different scales: that point lies in the
+// faint halo, which differs inside and outside focus, and it changed the size
+// of the disc on the screen by 1-6% (AR2629, 11.12.2026).
+// Geometric disc radius for a perfect mirror: the defocus term d*Z4 has a
+// slope of 4d waves per pupil radius at the edge (4d/(1-eps^2) with annular
+// Zernikes); a pupil of Rp pixels in an FFT of N puts that at 4d*N/Rp pixels.
+// Margin 1.4x for the diffraction around the edge (measured: the 10% edge of
+// the disc is at 1.2-1.3x the geometric radius for 2-5 waves of Z4).
+static int defocusHalfWidth(const wavefront &wf, double defocus, double fftSize, double pad){
+    mirrorDlg *md = mirrorDlg::get_Instance();
+    double Rp = (fftSize / pad) * wf.m_outside.m_radius / wf.data.cols;   // pupil radius in the FFT
+    if (Rp <= 0.)
+        return 0;
+    double slope = 4. * std::abs(defocus);
+    if (md->m_useAnnular){
+        double eps = md->annularObsPercentClear();
+        slope /= (1. - eps * eps);
+    }
+    double r = slope * fftSize / Rp;
+    int hw = (int)(1.4 * r + 4. * pad);
+    int maxHw = (int)fftSize / 2 - 1;
+    return std::max(8, std::min(hw, maxHw));
 }
 void etoxplusy(cv::Mat data)
 {
@@ -552,7 +580,10 @@ void SimulationsView::makeFrame(double defocus, startestMovieDlg * dlg){
     m_wf->workMask = savedMask;
     QScreen *screen = QGuiApplication::primaryScreen();
     int size = screen->availableSize().height()/2;
-    cv::Mat t = fitStarTest(inside, size,gamma);
+    // every frame on the scale of the largest defocus of the movie, so the
+    // disc grows and shrinks as it does in the eyepiece
+    int frameHalfWidth = defocusHalfWidth(*m_wf, dlg->maxDefocus(), fftSize, 3);
+    cv::Mat t = fitStarTest(inside, size,gamma, frameHalfWidth);
     cv::putText(t,QString("%1 waves").arg(2 * defocus, 5, 'f', 2).toStdString(),cv::Point(50,60),1,3,cv::Scalar(255, 255,255),3);
 
 
@@ -738,8 +769,10 @@ void SimulationsView::on_MakePB_clicked()
 
     }
 
+    // inside and outside on one scale, set by the defocus
+    int starHalfWidth = defocusHalfWidth(*m_wf, defocus, fftSize, 3);
     cv::Mat inside = computeStarTest(nulledSurface(-defocus), fftSize, 3);
-    cv::Mat t = fitStarTest(inside, wid,gamma);
+    cv::Mat t = fitStarTest(inside, wid,gamma, starHalfWidth);
     cv::putText(t,QString("-%1 waves inside").arg(2 * defocus, 0, 'f', 1).toStdString(),cv::Point(20,40),1,1.8,cv::Scalar(255, 255,255),2);
     wasAliased |= alias;
     if (alias)
@@ -756,7 +789,7 @@ void SimulationsView::on_MakePB_clicked()
 
     // outside focus star test
     cv::Mat outside = computeStarTest(nulledSurface(defocus),fftSize,3);
-    t = fitStarTest(outside,wid ,gamma);
+    t = fitStarTest(outside,wid ,gamma, starHalfWidth);
     cv::putText(t,QString("%1 waves outside").arg(2 * defocus, 0, 'f', 1).toStdString(),cv::Point(20,40),1,1.8,cv::Scalar(255, 255,255),2);
     wasAliased |= alias;
     if (alias)

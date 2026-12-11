@@ -3,6 +3,8 @@
 #include <QSettings>
 #include <QFileDialog>
 #include <QScreen>
+#include <algorithm>
+#include <cmath>
 #include "simulationsview.h"
 startestMovieDlg::startestMovieDlg(SimulationsView *view) :
     m_view(view),    ui(new Ui::startestMovieDlg)
@@ -25,6 +27,12 @@ startestMovieDlg::startestMovieDlg(SimulationsView *view) :
 startestMovieDlg::~startestMovieDlg()
 {
     delete ui;
+}
+
+double startestMovieDlg::maxDefocus() const
+{
+    double m = std::max(std::abs(ui->wavestart->value()), std::abs(ui->waveEnd->value()));
+    return std::max(m, 0.5) / 2.;   // frames are made with wave/2
 }
 
 void startestMovieDlg::on_start_clicked()
