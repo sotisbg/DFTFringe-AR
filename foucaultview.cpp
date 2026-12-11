@@ -41,6 +41,9 @@ foucaultView::foucaultView(QWidget *parent, SurfaceManager *sm) :
     ui->h2x->setChecked(true);
     heightMultiply = 2;
     ui->nullPb->setEnabled(ui->autocollimation->isChecked());
+    // AR: the 70% zone button works out the knife from the geometry of a
+    // paraboloid at ROC; in auto collimation the Null button is the one to use.
+    ui->pushButton->setEnabled(!ui->autocollimation->isChecked());
     if (ui->useMM->isChecked()){
         on_useMM_clicked(true);
     }
@@ -1169,6 +1172,7 @@ void foucaultView::on_autocollimation_clicked(bool checked)
     heightMultiply = checked ? 2 : 1;
     keepRonchiBands();
     ui->nullPb->setEnabled(checked);
+    ui->pushButton->setEnabled(!checked);   // 70% zone: not in auto collimation
     on_makePb_clicked();
 }
 
