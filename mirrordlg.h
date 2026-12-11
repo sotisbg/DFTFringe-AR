@@ -77,6 +77,10 @@ public:
     void setMinorAxis(double val);
     bool m_aperatureReductionEnabled;
     void setObsPercent(double obs);
+    // Make the config match a loaded wavefront ("annular_zernikes" and
+    // "edge_mask" lines of a .wft): updates the dialog and the saved settings.
+    void setAnnularFromWavefront(bool use, double pct);
+    void setEdgeMaskFromWavefront(bool on, double reductionMm);
 private slots:
     void on_ReadBtn_clicked();
 

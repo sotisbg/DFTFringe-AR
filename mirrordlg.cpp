@@ -886,6 +886,44 @@ void mirrorDlg::setObsPercent(double obs){
     ui->annulusPercent->setValue(obs);
 }
 
+void mirrorDlg::setAnnularFromWavefront(bool use, double pct){
+    m_useAnnular = use;
+    ui->useAnnulus->setChecked(use);
+    if (use && pct > 0.){
+        ui->annulusPercent->blockSignals(true);
+        ui->annulusPercent->setValue(pct * 100);
+        ui->annulusPercent->blockSignals(false);
+        on_annulusPercent_valueChanged(pct * 100);   // exact value, not the rounded box
+    }
+    enableAnnular(use);
+    updateZ8();
+
+    QSettings settings;
+    settings.setValue("md Annulus to obs", m_useAnnular);
+    settings.setValue("md use annulus", m_useAnnular);
+    settings.setValue("md annulus percent", m_annularObsPercent);
+}
+
+void mirrorDlg::setEdgeMaskFromWavefront(bool on, double reductionMm){
+    m_aperatureReductionEnabled = on;
+    if (on)
+        aperatureReduction = reductionMm;
+    ui->ReducApp->setChecked(on);
+    ui->reduceValue->blockSignals(true);
+    ui->reduceValue->setValue(aperatureReduction * ((mm) ? 1. : 1./25.4));
+    ui->reduceValue->blockSignals(false);
+    ui->reduceValue->setEnabled(on);
+    ui->ClearAp->setVisible(on);
+    ui->clearApLabel->setVisible(on);
+    setclearAp();
+    updateZ8();
+
+    QSettings settings;
+    settings.setValue("configAperatureReductionChecked", m_aperatureReductionEnabled);
+    settings.setValue("config aperatureReduction", aperatureReduction);
+    emit aperatureChanged();
+}
+
 void mirrorDlg::updateAutoInvertStatus()
 {
     switch(SurfaceManager::get_instance()->m_inverseMode)

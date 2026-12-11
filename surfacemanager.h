@@ -121,6 +121,8 @@ public:
     configRESPONSE diamResp;
     configRESPONSE rocResp;
     configRESPONSE lambdResp;
+    configRESPONSE annulResp;
+    configRESPONSE edgeResp;
     int okToContinue;
     void makeMask(wavefront* wf, bool useInsideCircle = true);
     void generateSurfacefromWavefront(int ndx);

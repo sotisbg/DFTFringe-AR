@@ -1108,6 +1108,12 @@ void SurfaceManager::writeWavefront(const QString &fname, wavefront *wf, bool sa
             file << "Do Not use null" <<  1 << std::endl;
         }
         mirrorDlg &md = *mirrorDlg::get_Instance();
+        // AR: the analysis settings of the mirror, so that loading the file
+        // can tell an annular mirror from a full one.  Old readers skip them.
+        file << "annular_zernikes " << (md.m_useAnnular ? 1 : 0)
+             << " " << md.m_annularObsPercent << std::endl;
+        file << "edge_mask " << (md.m_aperatureReductionEnabled ? 1 : 0)
+             << " " << md.aperatureReduction << std::endl;
         if (md.isEllipse()){
             file << "ellipse_vertical_axis " << md.m_verticalAxis;
         }
@@ -1260,6 +1266,23 @@ void SurfaceManager::createWaveFrontFromPhaseMap(cv::Mat phase, CircleOutline ou
     emit showTab(2);
 }
 
+// Asks whether the config should take a value of a loaded wavefront; "Yes to
+// All" / "No to All" are remembered in state until initWaveFrontLoad().
+static bool askConfigMatch(const QString &message, configRESPONSE &state){
+    if (state == YES)
+        return true;
+    if (state == NO)
+        return false;
+    int resp = QMessageBox(QMessageBox::Information, "config", message,
+                           QMessageBox::Yes | QMessageBox::No |
+                           QMessageBox::YesToAll | QMessageBox::NoToAll).exec();
+    if (resp == QMessageBox::YesToAll)
+        state = YES;
+    else if (resp == QMessageBox::NoToAll)
+        state = NO;
+    return resp == QMessageBox::Yes || resp == QMessageBox::YesToAll;
+}
+
 wavefront * SurfaceManager::readWaveFront(const QString &fileName){
     mirrorDlg *md = mirrorDlg::get_Instance();
     double xm,ym,radm;
@@ -1268,6 +1291,12 @@ wavefront * SurfaceManager::readWaveFront(const QString &fileName){
             diam = md->diameter;
 
     double xo, yo, rado;
+    // AR: analysis settings stored in the .wft (absent in older files)
+    bool isWft = false;
+    bool hasAnnularLine = false, fileAnnular = false;
+    double fileAnnularPct = 0.;
+    bool hasEdgeMaskLine = false, fileEdgeMask = false;
+    double fileEdgeMaskMm = 0.;
     wavefront *wf = new wavefront();
     wf->m_origin = WavefrontOrigin::File;
     wf->sourceFolder = QFileInfo(fileName).absolutePath();
@@ -1379,6 +1408,7 @@ wavefront * SurfaceManager::readWaveFront(const QString &fileName){
             return 0;
         }
         spdlog::get("logger")->trace("readWaveFront() step 1");
+        isWft = true;
         double width;
         double height;
         file >> width;
@@ -1437,6 +1467,20 @@ wavefront * SurfaceManager::readWaveFront(const QString &fileName){
             }
             if (l.startsWith("Do Not use null") || l.startsWith("nulled") ){
                 wf->useSANull = false;
+            }
+            if (l.startsWith("annular_zernikes ")){
+                int on = 0;
+                iss >> dummy >> on >> fileAnnularPct;
+                hasAnnularLine = !iss.fail();
+                fileAnnular = on != 0;
+                continue;
+            }
+            if (l.startsWith("edge_mask ")){
+                int on = 0;
+                iss >> dummy >> on >> fileEdgeMaskMm;
+                hasEdgeMaskLine = !iss.fail();
+                fileEdgeMask = on != 0;
+                continue;
             }
             if (l.startsWith("ARStand ")){
                 // kept as is so that saving the wavefront again keeps it
@@ -1587,6 +1631,51 @@ wavefront * SurfaceManager::readWaveFront(const QString &fileName){
         else {
             roc = md->roc;
 
+        }
+    }
+
+    // AR: annular Zernikes and the edge mask are analysis settings of the
+    // config, not of the wavefront; after an annular mirror they stayed on
+    // for a full one (and the other way round) without a word.
+    auto annularText = [](bool on, double pct){
+        return on ? QString("on, %1% center hole").arg(100. * pct, 0, 'f', 2)
+                  : QString("off");
+    };
+    auto edgeMaskText = [](bool on, double mmVal){
+        return on ? QString("on, %1 mm").arg(mmVal, 0, 'f', 2) : QString("off");
+    };
+    if (hasAnnularLine){
+        bool differs = fileAnnular != md->m_useAnnular ||
+                (fileAnnular && std::abs(fileAnnularPct - md->m_annularObsPercent) > 0.0005);
+        if (differs){
+            QString message = "Annular Zernike values of the wavefront (" +
+                    annularText(fileAnnular, fileAnnularPct) +
+                    ") do not match the config (" +
+                    annularText(md->m_useAnnular, md->m_annularObsPercent) +
+                    ").\nDo you want to make the config match?";
+            if (askConfigMatch(message, annulResp))
+                md->setAnnularFromWavefront(fileAnnular, fileAnnularPct);
+        }
+    }
+    else if (isWft && rado == 0 && md->m_useAnnular){
+        // older file: no center hole means a full mirror
+        QString message = "The wavefront has no center hole, but the config uses annular Zernike values (" +
+                annularText(true, md->m_annularObsPercent) +
+                ").\nDo you want to turn annular Zernike values off?";
+        if (askConfigMatch(message, annulResp))
+            md->setAnnularFromWavefront(false, md->m_annularObsPercent);
+    }
+    if (hasEdgeMaskLine){
+        bool differs = fileEdgeMask != md->m_aperatureReductionEnabled ||
+                (fileEdgeMask && std::abs(fileEdgeMaskMm - md->aperatureReduction) > 0.005);
+        if (differs){
+            QString message = "The edge mask (reduce aperture) of the wavefront (" +
+                    edgeMaskText(fileEdgeMask, fileEdgeMaskMm) +
+                    ") does not match the config (" +
+                    edgeMaskText(md->m_aperatureReductionEnabled, md->aperatureReduction) +
+                    ").\nDo you want to make the config match?";
+            if (askConfigMatch(message, edgeResp))
+                md->setEdgeMaskFromWavefront(fileEdgeMask, fileEdgeMaskMm);
         }
     }
 
@@ -4907,6 +4996,8 @@ void SurfaceManager::initWaveFrontLoad(){
     diamResp = ASK;
     rocResp = ASK;
     lambdResp = ASK;
+    annulResp = ASK;
+    edgeResp = ASK;
 }
 void SurfaceManager::transform(){
     if (m_wavefronts.length() == 0){
