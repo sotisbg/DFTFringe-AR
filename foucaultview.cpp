@@ -1130,6 +1130,19 @@ void foucaultView::on_pushButton_clicked()
     // fixed/sag, the rim for moving/sag (what 2.14 put there by mistake) and 50%
     // for fixed/sag/2.  The Null button (-3*Z8) lands on the same 70% zone.
     double offset = ui->movingSourceRb->isChecked() ? m_sag / 2. : m_sag;
+    // Annular Zernikes (hole eps of the working aperture): the simulation puts
+    // the defocus on the annular Z3, (2rho^2 - 1 - eps^2)/(1 - eps^2), and
+    // nulls the -3*Z8 focus of the annular Z8.  The 70% zone of the working
+    // annulus (half its area, rho^2 = (1 + eps^2)/2, where the Null button
+    // lands too) then needs the offset times (1 - eps^2)^2.  Without it the
+    // knife went near the rim (AR2634, eps 0.472: zone 0.93-0.96 instead of
+    // 0.78).  Checked on a perfect paraboloid for eps 0 ... 0.6.
+    if (md->m_useAnnular && !md->isEllipse()) {
+        double e2 = md->annularObsPercentClear();
+        e2 *= e2;
+        offset *= (1. - e2) * (1. - e2);
+        offset = round(100 * offset) / 100.;
+    }
     QSettings set;
     set.setValue("foucault roc offset", offset);
     ui->rocOffsetSb->blockSignals(true);
