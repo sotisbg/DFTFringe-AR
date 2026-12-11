@@ -12,14 +12,20 @@ zernikeEditDlg::zernikeEditDlg(SurfaceManager * sfm, QWidget *parent) :
 {
     ui->setupUi(this);
     zernikeProcess &zp = *zernikeProcess::get_Instance();
+    // AR: an order of its own ("Zern edit maxOrder", 12 by default), apart
+    // from Smooth current wavefront.  Set on the process before the number of
+    // terms is read, so the table always matches the box.
+    QSettings set;
+    m_maxOrder = set.value("Zern edit maxOrder", 12).toInt();
+    zp.setMaxOrder(m_maxOrder);
     m_noOfTerms = zp.getNumberOfTerms();
     m_zernEnables = std::vector<bool>(m_noOfTerms);
     tableModel = new ZernTableModel(parent, &m_zernEnables, true);
     std::vector<double> val(m_noOfTerms,0.);
     ui->tableView->setModel(tableModel);
-    QSettings set;
-    m_maxOrder = set.value("Zern maxOrder", 10).toInt();
+    ui->maxOrder->blockSignals(true);
     ui->maxOrder->setValue(m_maxOrder);
+    ui->maxOrder->blockSignals(false);
     ui->numberOfTerms->setText(QString("%1 Terms").arg(m_noOfTerms));
 
 }
@@ -227,7 +233,8 @@ void zernikeEditDlg::on_maxOrder_valueChanged(int arg1)
         ++arg1;
     ui->maxOrder->setValue( arg1);
     m_maxOrder = arg1;
-    set.setValue("Zern maxOrder", arg1);
+    set.setValue("Zern edit maxOrder", arg1);
+    set.setValue("Zern maxOrder", arg1);   // start order of zernikeProcess, as before
     zernikeProcess &zp = *zernikeProcess::get_Instance();
     zp.setMaxOrder(arg1);
     m_noOfTerms = zp.getNumberOfTerms();

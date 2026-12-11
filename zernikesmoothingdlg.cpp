@@ -14,15 +14,23 @@ ZernikeSmoothingDlg::ZernikeSmoothingDlg(wavefront &wf, QWidget *parent) :
     m_zp = new zernikeProcess;
     m_wf = wf;
     theZerns = wf.InputZerns;
+    // AR: the smoothing order is a setting of its own ("Zern smooth maxOrder").
+    // It shared "Zern maxOrder" with Edit Zernike, so choosing one changed the
+    // other.  zernikeProcess() starts at "Zern maxOrder": set ours before the
+    // number of terms is read.
+    QSettings set;
+    m_maxOrder = set.value("Zern smooth maxOrder", 22).toInt();
+    m_zp->setMaxOrder(m_maxOrder);
     m_noOfTerms = m_zp->getNumberOfTerms();
+    theZerns.resize(m_noOfTerms);   // as on_maxOrder_valueChanged() does
     m_zernEnables = std::vector<bool>(m_noOfTerms);
     tableModel = new zTableModel(parent, &m_zernEnables, true);
     std::vector<double> val(m_noOfTerms,0.);
     ui->zernView->setModel(tableModel);
-    QSettings set;
 
-    m_maxOrder = set.value("Zern maxOrder", 22).toInt();
+    ui->maxOrder->blockSignals(true);
     ui->maxOrder->setValue(m_maxOrder);
+    ui->maxOrder->blockSignals(false);
     ui->termCnt->setText(QString("%1 Terms").arg(m_noOfTerms));
     connect(&m_timer, &QTimer::timeout, this, &ZernikeSmoothingDlg::intiZernTable);
     tableModel->setValues(&m_wf.InputZerns);
@@ -49,7 +57,7 @@ void ZernikeSmoothingDlg::on_maxOrder_valueChanged(int arg1)
     if (arg1 % 2 != 0)
         ++arg1;
     QSettings set;
-    set.setValue("Zern maxOrder",arg1);
+    set.setValue("Zern smooth maxOrder",arg1);
 
     ui->maxOrder->setValue( arg1);
     m_maxOrder = arg1;
