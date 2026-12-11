@@ -3659,6 +3659,143 @@ static cv::Mat standMapFromZernikes(const wavefront &wf, const std::vector<doubl
     return map;
 }
 
+// Gaussian blur of src over the pixels of mask only (normalized convolution).
+static cv::Mat maskedGaussian(const cv::Mat &src, const cv::Mat &mask8, double sigma){
+    cv::Mat m;
+    mask8.convertTo(m, CV_64F, 1. / 255.);
+    cv::Mat num = src.mul(m), den;
+    cv::GaussianBlur(num, num, cv::Size(0, 0), sigma);
+    cv::GaussianBlur(m, den, cv::Size(0, 0), sigma);
+    cv::Mat safeDen = cv::max(den, 1e-9);
+    cv::Mat out = num / safeDen;
+    return out;
+}
+
+// Spots that are fixed to the camera (the reflection of the laser, dust on the
+// optics) stay at one place in every rotation, so after counter rotation each
+// lands on a different place of the mirror; the mirror itself is at the same
+// place in all of them.  A spot is therefore a local outlier of ONE rotation
+// against the others.  Found as |highpass - median of the highpasses| > 5
+// sigma (robust), at least ~30 px, away from the rim; inside it the rotation
+// takes the mean of the others plus its own smooth offset from them (so its
+// piston/tilt stay its own - see the comment in average()).
+// Checked in Python on AR2629 (4 rotations, max of the high pass of the
+// average 0.104 -> 0.025 wave), AR2609, AR2610, AR2615 (8): only the spots
+// change.  Needs at least 3 rotations.  Returns one line per rotation.
+static QStringList removeRotationOutliers(QList<wavefront *> &wfs, const QStringList &names){
+    QStringList report;
+    const int N = wfs.size();
+    if (N < 3)
+        return report;
+    const cv::Size sz = wfs[0]->data.size();
+    for (wavefront *wf : wfs)
+        if (wf->data.size() != sz || wf->workMask.size() != sz || wf->data.type() != CV_64F)
+            return report;
+
+    // pixels every rotation has
+    cv::Mat M = cv::Mat(sz, CV_8U, cv::Scalar(255));
+    for (wavefront *wf : wfs){
+        cv::bitwise_and(M, wf->workMask, M);
+        cv::Mat has = (wf->data != 0.);
+        cv::bitwise_and(M, has, M);
+    }
+    const double R = wfs[0]->m_outside.m_radius;
+    if (R < 20.)
+        return report;
+    const double scale = R / 319.5;           // tuned on 640 px wavefronts
+    cv::Mat inner = cv::Mat::zeros(sz, CV_8U);
+    cv::circle(inner, cv::Point(qRound(wfs[0]->m_outside.m_center.x()), qRound(wfs[0]->m_outside.m_center.y())),
+               qRound(0.95 * R), cv::Scalar(255), -1);
+    cv::bitwise_and(inner, M, inner);
+
+    std::vector<cv::Mat> hp(N);
+    for (int i = 0; i < N; ++i){
+        hp[i] = wfs[i]->data - maskedGaussian(wfs[i]->data, M, 12. * scale);
+        hp[i].setTo(0., M == 0);
+    }
+    // per pixel median of the high passes
+    cv::Mat med = cv::Mat::zeros(sz, CV_64F);
+    std::vector<double> v(N);
+    for (int y = 0; y < sz.height; ++y){
+        const uchar *mp = M.ptr<uchar>(y);
+        double *md = med.ptr<double>(y);
+        for (int x = 0; x < sz.width; ++x){
+            if (!mp[x]) continue;
+            for (int i = 0; i < N; ++i) v[i] = hp[i].at<double>(y, x);
+            std::sort(v.begin(), v.end());
+            md[x] = (N % 2) ? v[N / 2] : 0.5 * (v[N / 2 - 1] + v[N / 2]);
+        }
+    }
+    std::vector<cv::Mat> dev(N);
+    std::vector<double> absDev;
+    for (int i = 0; i < N; ++i){
+        dev[i] = hp[i] - med;
+        for (int y = 0; y < sz.height; ++y){
+            const uchar *ip = inner.ptr<uchar>(y);
+            const double *dp = dev[i].ptr<double>(y);
+            for (int x = 0; x < sz.width; ++x)
+                if (ip[x]) absDev.push_back(std::abs(dp[x]));
+        }
+    }
+    if (absDev.size() < 100)
+        return report;
+    std::nth_element(absDev.begin(), absDev.begin() + absDev.size() / 2, absDev.end());
+    const double sigma = 1.4826 * absDev[absDev.size() / 2];
+    if (sigma <= 0.)
+        return report;
+
+    const int minArea = std::max(10, qRound(30. * scale * scale));
+    const int grow = std::max(2, qRound(5. * scale));
+    cv::Mat growKernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(2 * grow + 1, 2 * grow + 1));
+
+    std::vector<cv::Mat> original(N);
+    cv::Mat sum = cv::Mat::zeros(sz, CV_64F);
+    for (int i = 0; i < N; ++i){
+        original[i] = wfs[i]->data.clone();
+        sum += original[i];
+    }
+    for (int i = 0; i < N; ++i){
+        cv::Mat absDevI = cv::abs(dev[i]);
+        cv::Mat bad = absDevI > 5. * sigma;
+        cv::bitwise_and(bad, inner, bad);
+        cv::Mat labels, stats, centroids;
+        int n = cv::connectedComponentsWithStats(bad, labels, stats, centroids, 8, CV_32S);
+        cv::Mat keep = cv::Mat::zeros(sz, CV_8U);
+        int spots = 0;
+        for (int l = 1; l < n; ++l){
+            if (stats.at<int>(l, cv::CC_STAT_AREA) >= minArea){
+                keep.setTo(255, labels == l);
+                ++spots;
+            }
+        }
+        if (spots == 0)
+            continue;
+        cv::dilate(keep, keep, growKernel);
+        cv::bitwise_and(keep, M, keep);
+
+        cv::Mat others = (sum - original[i]) / (N - 1);
+        cv::Mat delta = original[i] - others;
+        cv::Mat good;
+        cv::bitwise_and(M, keep == 0, good);
+        cv::Mat offset = maskedGaussian(delta, good, 15. * scale);
+        cv::Mat w;
+        keep.convertTo(w, CV_64F, 1. / 255.);
+        cv::GaussianBlur(w, w, cv::Size(0, 0), 1.5 * scale);
+        w *= 1.5;
+        w = cv::min(w, 1.);
+        w.setTo(0., M == 0);
+        cv::Mat replaced = others + offset;
+        cv::Mat one = cv::Mat::ones(sz, CV_64F);
+        wfs[i]->data = original[i].mul(one - w) + replaced.mul(w);
+        wfs[i]->workData = wfs[i]->data;
+        wfs[i]->dirtyZerns = true;
+        wfs[i]->wasSmoothed = false;
+        report << QString("%1: %2 spot(s), %3 px").arg(i < names.size() ? names[i] : QString::number(i))
+                  .arg(spots).arg(cv::countNonZero(keep));
+    }
+    return report;
+}
+
 void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef *> list){
     // The old code demanded an exact 90 deg partner for every file and
     // compared doubles with ==, so an entry of 89.5 deg failed outright while
@@ -3900,6 +4037,18 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
             usedRotations << i;
         }
     }
+
+    // Spots fixed to the camera (laser reflection, dust) out of each rotation.
+    wizPage->m_log->append("removing spots fixed to the camera");
+    QApplication::processEvents();
+    QStringList rotNames;
+    for (int i : usedRotations)
+        rotNames << QString("%1 deg").arg(list[i]->angle, 0, 'f', 1);
+    const QStringList spotReport = removeRotationOutliers(wlist, rotNames);
+    for (const QString &s : spotReport)
+        wizPage->m_log->append("  " + s);
+    if (spotReport.isEmpty())
+        wizPage->m_log->append("  none found");
 
     average(wlist);
 
@@ -4270,6 +4419,20 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
                      "defocus and spherical aberration. A stand that bends the mirror symmetrically "
                      "looks exactly like figure and stays in the result no matter how many rotations "
                      "are averaged.</p>");
+    }
+    fhtml.append("<h3>Spots fixed to the camera</h3>");
+    if (wlist.size() < 3)
+        fhtml.append("<p>Not checked: at least three rotations are needed.</p>");
+    else if (spotReport.isEmpty())
+        fhtml.append("<p>None found.</p>");
+    else {
+        fhtml.append("<p>A spot that stays at one place of the camera (the reflection of the laser, dust on "
+                     "the optics) lands on a different place of the mirror in every rotation. Where one "
+                     "rotation stood out from the others like that, the average took the other rotations "
+                     "there:</p><ul>");
+        for (const QString &s : spotReport)
+            fhtml.append("<li>" + s + "</li>");
+        fhtml.append("</ul>");
     }
     fhtml.append("</body></html>");
     pageFit->setHtml(fhtml);
