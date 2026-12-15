@@ -151,6 +151,13 @@ MainWindow::MainWindow(QWidget *parent) :
         connect(dirs, &QCheckBox::toggled, this, [](bool on){
             QSettings().setValue("abracadabra directions", on);
         });
+        // progress of Abracadabra, left of Directions: "Direction 187-45  12 / 40" (shown only while it runs)
+        QLabel *prog = new QLabel(ui->toolBar);
+        prog->setObjectName("abracadabraProgress");
+        prog->setStyleSheet("QLabel { color: #1f5fa8; font: bold 13px; padding: 0 6px; }");
+        QAction *progAct = ui->toolBar->insertWidget(ui->actionAbracadabra, prog);   // then Directions, then the button
+        progAct->setObjectName("abracadabraProgressAction");
+        progAct->setVisible(false);
         ui->toolBar->insertWidget(ui->actionAbracadabra, dirs);
     }
 
@@ -1741,6 +1748,18 @@ void MainWindow::on_actionAbracadabra_triggered()
             okAction->setVisible(true);
     };
     QSettings settings;
+    // progress left of Directions; hidden again however Abracadabra ends
+    QLabel *progLabel = ui->toolBar->findChild<QLabel *>("abracadabraProgress");
+    QAction *progAction = ui->toolBar->findChild<QAction *>("abracadabraProgressAction");
+    struct HideProgress { QAction *a; ~HideProgress(){ if (a) a->setVisible(false); } } hideProgress{progAction};
+    QString progPrefix;        // "Direction 187-45°" or "Record 187"
+    auto showProgress = [progLabel, progAction, &progPrefix](const QString &text){
+        if (progLabel)
+            progLabel->setText(progPrefix.isEmpty() ? text : progPrefix + "   " + text);
+        if (progAction)
+            progAction->setVisible(true);
+        QApplication::processEvents();
+    };
 
     QStringList todayKeys;     // today's date in the usual ways, digits only
     QDate today = QDate::currentDate();
@@ -1892,6 +1911,7 @@ void MainWindow::on_actionAbracadabra_triggered()
     const QString numberText = QString::number(number);
     // the name the folder ends up with: "187", or "187-45" for a direction
     const QString folderName = (direction && !inPlace) ? numberText + "-" + angleText : numberText;
+    progPrefix = direction ? QString("Direction %1-%2").arg(numberText, angleText) + QChar(0x00B0) : QString("Record %1").arg(numberText);
     if (listIgrams(dateDir.absoluteFilePath()).isEmpty()){
         QMessageBox::warning(this, title, "There are no interferograms in\n" +
                              QDir::toNativeSeparators(dateDir.absoluteFilePath()));
@@ -1956,6 +1976,7 @@ void MainWindow::on_actionAbracadabra_triggered()
         return !a.isEmpty() && QDir::cleanPath(a).compare(QDir::cleanPath(b), Qt::CaseInsensitive) == 0;
     };
     for (const QString &fn : igrams){
+        showProgress(QString("%1 / %2 interferograms").arg(n + 1).arg(igrams.size()));
         // already processed (loaded in the program from this very interferogram): do not make it again
         wavefront *existing = nullptr;
         for (wavefront *w : m_surfaceManager->m_wavefronts)
@@ -2011,6 +2032,7 @@ void MainWindow::on_actionAbracadabra_triggered()
     }
 
     // 5. Accuracy until no red point is left
+    showProgress(QString("%1 / %1 interferograms, Accuracy").arg(igrams.size()));
     int removed = 0;
     QString err;
     if (!m_surfaceManager->cleanByAccuracy(made, removed, err)){
@@ -2025,6 +2047,7 @@ void MainWindow::on_actionAbracadabra_triggered()
     for (wavefront *wf : made)
         idx << m_surfaceManager->m_wavefronts.indexOf(wf);
     m_surfTools->selectIndices(idx);
+    showProgress(QString("%1 / %1 interferograms, average").arg(igrams.size()));
     const int before = m_surfaceManager->m_wavefronts.size();
     m_surfaceManager->average(made);
     if (m_surfaceManager->m_wavefronts.size() <= before){   // cancelled in the dialog of the average
@@ -2084,6 +2107,8 @@ void MainWindow::on_actionAbracadabra_triggered()
         define_input *page = new define_input(nullptr);
         page->showWork->setChecked(false);
         AstigReportPdfName = mirrorDir.filePath("0" + numberText + " stand.pdf");
+        progPrefix = QString("Record %1").arg(numberText);
+        showProgress(QString("removing the stand (%1 directions)").arg(rotations.size()));
         const int beforeStand = m_surfaceManager->m_wavefronts.size();
         m_surfaceManager->m_askUnbalancedRotations = false;   // 4 directions 45 deg apart leave coma unbalanced; the PDF says so
         m_surfaceManager->m_standRemoved = nullptr;
