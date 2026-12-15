@@ -146,6 +146,8 @@ MainWindow::MainWindow(QWidget *parent) :
                          "several directions: 187-0, 187-45, 187-90 ... (4 or 8 directions, 45 deg apart).\n"
                          "The first may be any angle: rename the folder by hand (187-90) and the next ones go on\n"
                          "from it past 360 (187-135 ... 187-315, 187-0, 187-45).\n"
+                         "Direction folders taken and renamed but not processed yet (no <angle>.wft) are found\n"
+                         "and, after a question, processed one by one; a new date folder next to them comes last.\n"
                          "Each direction is saved in its own folder as <angle>.wft.  After the last one the\n"
                          "stand is removed and the record is saved as 0187.wft / .zrn / .jpg as usual.");
         dirs->setStyleSheet("QCheckBox { font: bold 12px; padding: 0 6px; }");
@@ -1729,14 +1731,77 @@ void MainWindow::on_actionSave_Zernike_file_triggered()
 
 // Abracadabra: today's folder of the current mirror -> next number, process, clean with
 // Accuracy, average, save .wft/.zrn, difference to the previous record, picture.
+//
+// With Directions on, a record whose direction folders were taken and renamed (168-0,
+// 168-45 ...) but have no <angle>.wft yet is found by the first run, which asks and leaves
+// them in m_abraQueue; they are then worked one by one, in direction order, and a new date
+// folder next to them (if there is one) last, as the next direction.
 void MainWindow::on_actionAbracadabra_triggered()
 {
     static bool running = false;
     if (running)
         return;
     running = true;
-    struct Reset { bool &f; ~Reset(){ f = false; } } reset{running};
+    struct Reset {
+        bool &f;
+        MainWindow *w;
+        ~Reset(){
+            f = false;
+            w->m_abraQueue.clear();
+            w->m_abraForced.clear();
+            w->m_abraStart.clear();
+            w->m_abraBatch = w->m_abraThenDate = false;
+        }
+    } reset{running, this};
+    m_abraQueue.clear();
+    m_abraForced.clear();
+    m_abraStart.clear();
+    m_abraBatch = m_abraThenDate = false;
 
+    abracadabraRun();
+    if (m_abraQueue.isEmpty())
+        return;
+
+    m_abraBatch = true;
+    const QStringList queue = m_abraQueue;
+    const bool thenDate = m_abraThenDate;
+    const QDir mirrorDir = QFileInfo(queue.first()).absoluteDir();
+    QRegularExpression numberAngle("^(\\d+)-(\\d+)$");
+    const QString recordWft = mirrorDir.filePath("0" + numberAngle.match(QFileInfo(queue.first()).fileName()).captured(1) + ".wft");
+    // the wave fronts of a direction are saved in its <angle>.wft: they leave the list before
+    // the next direction, so that 8 directions of interferograms are not kept in memory
+    int before = -1;
+    auto dropPrevious = [this, &before](){
+        if (before < 0)
+            return;
+        QList<int> drop;
+        for (int i = m_surfaceManager->m_wavefronts.size() - 1; i >= before; --i)
+            drop << i;
+        if (!drop.isEmpty())
+            m_surfaceManager->deleteWaveFronts(drop);
+        QApplication::processEvents();
+    };
+    for (const QString &dir : queue){
+        if (QFileInfo::exists(recordWft))
+            return;                     // the record was finished (4 directions)
+        dropPrevious();
+        before = m_surfaceManager->m_wavefronts.size();
+        const QString angle = numberAngle.match(QFileInfo(dir).fileName()).captured(2);
+        m_abraForced = dir;
+        abracadabraRun();
+        if (!QFileInfo::exists(QDir(dir).filePath(angle + ".wft")))
+            return;                     // it stopped; its message has been shown
+    }
+    m_abraForced.clear();
+    if (thenDate && !QFileInfo::exists(recordWft)){
+        dropPrevious();
+        m_abraStart = queue.last();     // the new date folder is found next to the last direction
+        abracadabraRun();
+    }
+}
+
+void MainWindow::abracadabraRun()
+{
     const QString title = "Abracadabra";
     // green "OK" next to the button when everything went well, nothing otherwise
     QLabel *okLabel = ui->toolBar->findChild<QLabel *>("abracadabraOk");
@@ -1803,8 +1868,8 @@ void MainWindow::on_actionAbracadabra_triggered()
     //    it IS the folder to process and the mirror folder is its parent (so a numbered folder such as
     //    "105" is no longer taken for the mirror folder's neighbour).  Otherwise it is the mirror folder
     //    and today's folder is looked for in it.
-    QString startPath;
-    {
+    QString startPath = !m_abraForced.isEmpty() ? m_abraForced : m_abraStart;
+    if (startPath.isEmpty()){
         SurfaceManager *sm = m_surfaceManager;
         if (sm->m_currentNdx >= 0 && sm->m_currentNdx < sm->m_wavefronts.size()){
             wavefront *cw = sm->m_wavefronts[sm->m_currentNdx];
@@ -1837,7 +1902,7 @@ void MainWindow::on_actionAbracadabra_triggered()
         // Directions on and the folder is a direction already taken ("168-0", renamed and
         // processed by hand): the next direction is the newer date folder next to it, if
         // there is one (looked for below); only without one is "168-0" worked again in place
-        if (!angleText.isEmpty() && settings.value("abracadabra directions", false).toBool()){
+        if (!angleText.isEmpty() && m_abraForced.isEmpty() && settings.value("abracadabra directions", false).toBool()){
             reworkDir = dateDir;
             known = inPlace = haveDate = false;
             angleText.clear();
@@ -1877,13 +1942,17 @@ void MainWindow::on_actionAbracadabra_triggered()
             a = (a + 45) % 360;
         return a;
     };
-    // the angles of record <num> as its folders on disk are now ("168-90" -> 90)
-    auto anglesOnDisk = [&](int num){
+    // the angles of record <num> as its folders on disk are now ("168-90" -> 90); with
+    // processed only those with their <angle>.wft
+    auto anglesOnDisk = [&](int num, bool processed){
         QList<int> res;
         for (const QFileInfo &fi : mirrorDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)){
             QRegularExpressionMatch na = numberAngle.match(fi.fileName());
-            if (na.hasMatch() && na.captured(1).toInt() == num && !res.contains(na.captured(2).toInt() % 360))
-                res << na.captured(2).toInt() % 360;
+            if (!na.hasMatch() || na.captured(1).toInt() != num || res.contains(na.captured(2).toInt() % 360))
+                continue;
+            if (processed && !QFileInfo::exists(QDir(fi.absoluteFilePath()).filePath(na.captured(2) + ".wft")))
+                continue;
+            res << na.captured(2).toInt() % 360;
         }
         return res;
     };
@@ -1925,6 +1994,44 @@ void MainWindow::on_actionAbracadabra_triggered()
             dateDir = reworkDir;
             haveDate = known = inPlace = true;
             angleText = numberAngle.match(reworkDir.fileName()).captured(2);
+        }
+    }
+    // Directions on: direction folders of the open record taken but not processed yet (with
+    // interferograms, without their <angle>.wft) are worked one by one, the new date folder last
+    if (!m_abraBatch && !seriesAngles.isEmpty() && settings.value("abracadabra directions", false).toBool()){
+        const int sN = seriesAngles.lastKey();
+        if (!QFileInfo::exists(mirrorDir.filePath("0" + QString::number(sN) + ".wft"))){
+            const QList<int> &folders = seriesAngles[sN];
+            QStringList pending, names;
+            QDateTime newest;
+            int a = firstAngle(folders);
+            for (int k = 0; k < 8; ++k, a = (a + 45) % 360){
+                if (!folders.contains(a))
+                    continue;
+                const QString name = QString("%1-%2").arg(sN).arg(a);
+                const QString path = mirrorDir.filePath(name);
+                if (!QDir(path).exists() || QFileInfo::exists(QDir(path).filePath(QString::number(a) + ".wft")) ||
+                    listIgrams(path).isEmpty())
+                    continue;
+                pending << path;
+                names << name;
+                if (!newest.isValid() || created(QFileInfo(path)) > newest)
+                    newest = created(QFileInfo(path));
+            }
+            if (!pending.isEmpty()){
+                const bool thenDate = haveDate && !digitsOnly.match(dateDir.fileName()).hasMatch() &&
+                                      !numberAngle.match(dateDir.fileName()).hasMatch() &&
+                                      (dateIsToday || created(dateDir) > newest) &&
+                                      !listIgrams(dateDir.absoluteFilePath()).isEmpty();
+                const QString q = QString("Record %1 has directions taken but not processed:\n%2%3\n\nProcess them now?")
+                                  .arg(sN).arg(names.join(", "),
+                                       thenDate ? "\nand then " + dateDir.fileName() + " as the next direction." : QString());
+                if (QMessageBox::question(this, title, q) == QMessageBox::Yes){
+                    m_abraQueue = pending;
+                    m_abraThenDate = thenDate;
+                    return;
+                }
+            }
         }
     }
     if (!haveDate){
@@ -2146,10 +2253,11 @@ void MainWindow::on_actionAbracadabra_triggered()
 
         // the last direction: 8 directions end the record; after 4 ask whether 4 more follow
         // (not when the 5th is there already).  The series may start at any angle.
-        const QList<int> done = anglesOnDisk(number);
-        const int first = firstAngle(done);
+        const QList<int> folders = anglesOnDisk(number, false);
+        const QList<int> done = anglesOnDisk(number, true);
+        const int first = firstAngle(folders);
         bool last = (done.size() >= 8);
-        if (done.size() == 4 && !done.contains((first + 180) % 360)){
+        if (done.size() == 4 && !folders.contains((first + 180) % 360)){
             QStringList four, more;
             for (int k = 0; k < 4; ++k){
                 four << QString::number((first + 45 * k) % 360);

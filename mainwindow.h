@@ -304,6 +304,14 @@ private:
 
     bool loadFile(const QString &fileName);
     void hideAbracadabraOk();
+    // Abracadabra: one folder per run; on_actionAbracadabra_triggered() runs it once, or
+    // for every direction folder of a record taken but not processed yet (Directions on)
+    void abracadabraRun();
+    QStringList m_abraQueue;       // direction folders not processed yet, in direction order
+    bool m_abraThenDate = false;   // ... and after them the new date folder as the next direction
+    QString m_abraForced;          // the folder to process in place (one of the queue)
+    QString m_abraStart;           // the folder to start from instead of the current wave front
+    bool m_abraBatch = false;      // working the queue: do not look for unprocessed folders again
     void selectTool(const QString & tabName);
     void setCurrentFile(const QString &fileName);
     void updateRecentFileActions();
