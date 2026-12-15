@@ -35,11 +35,12 @@ foucaultView::foucaultView(QWidget *parent, SurfaceManager *sm) :
         ui->ronchiOffsetSb->setValue(ronchiOffset);
         ui->ronchiOffsetSb->blockSignals(false);
     }
-    // AR: auto collimation is on at the start (2x surface height with it, as
-    // on_autocollimation_clicked() sets).
+    // AR: auto collimation is on at the start, with the surface height at 1x
+    // and a slit of 0.003 in (asked 15.12.2026; useMM below converts it).
     ui->autocollimation->setChecked(true);
-    ui->h2x->setChecked(true);
-    heightMultiply = 2;
+    ui->h1x->setChecked(true);
+    heightMultiply = 1;
+    ui->slitWidthSb->setValue(0.003);
     ui->nullPb->setEnabled(ui->autocollimation->isChecked());
     // AR: the 70% zone button works out the knife from the geometry of a
     // paraboloid at ROC; in auto collimation the Null button is the one to use.
@@ -319,7 +320,7 @@ void foucaultView::setSurface(wavefront *wf){
     m_wf = wf;
     mirrorDlg *md = mirrorDlg::get_Instance();
     // A new mirror (or the first one since the start) starts in auto
-    // collimation (2x), with the knife at the null (as the Null button puts
+    // collimation (surface height 1x, slit 0.003 in), with the knife at the null (as the Null button puts
     // it, 0 when it cannot be found) and the grating 6 bands outside focus
     // with a clear centre; another wave front of the same mirror keeps what
     // was set.
@@ -328,8 +329,9 @@ void foucaultView::setSurface(wavefront *wf){
         m_lastRoc = md->roc;
         m_lastDiameter = md->diameter;
         ui->autocollimation->setChecked(true);
-        ui->h2x->setChecked(true);
-        heightMultiply = 2;
+        ui->h1x->setChecked(true);
+        heightMultiply = 1;
+        ui->slitWidthSb->setValue(ui->useMM->isChecked() ? 0.003 * 25.4 : 0.003);
         ui->nullPb->setEnabled(true);
         ui->pushButton->setEnabled(false);   // 70% zone: not in auto collimation
         ui->clearCenterCb->setChecked(true);
