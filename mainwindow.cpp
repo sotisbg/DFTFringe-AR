@@ -1819,6 +1819,7 @@ void MainWindow::on_actionAbracadabra_triggered()
     bool inPlace = false;      // ... and it keeps its name (it is a number already)
     bool ownNumber = false;    // ... and its number is its name
     QString angleText;         // ... and it is one direction of a record ("186-45": "45")
+    QFileInfo reworkDir;       // a direction folder that is taken again only if no newer folder is there
     if (!mirrorPath.isEmpty() && mirrorPath != "." && QDir(mirrorPath).exists() &&
         !listIgrams(mirrorPath).isEmpty()){
         dateDir = QFileInfo(mirrorPath);
@@ -1831,6 +1832,14 @@ void MainWindow::on_actionAbracadabra_triggered()
         QDir up(mirrorPath);
         if (up.cdUp())
             mirrorPath = up.absolutePath();
+        // Directions on and the folder is a direction already taken ("168-0", renamed and
+        // processed by hand): the next direction is the newer date folder next to it, if
+        // there is one (looked for below); only without one is "168-0" worked again in place
+        if (!angleText.isEmpty() && settings.value("abracadabra directions", false).toBool()){
+            reworkDir = dateDir;
+            known = inPlace = haveDate = false;
+            angleText.clear();
+        }
     }
     else if (!mirrorPath.isEmpty() && mirrorPath != "." && isIgramFolderName(QFileInfo(mirrorPath).fileName())){
         QDir up(mirrorPath);
@@ -1879,6 +1888,15 @@ void MainWindow::on_actionAbracadabra_triggered()
             dateIsToday = isToday;
         }
     }
+    if (reworkDir.exists()){
+        const bool newer = haveDate && (dateIsToday || created(dateDir) > created(reworkDir)) &&
+                           !listIgrams(dateDir.absoluteFilePath()).isEmpty();
+        if (!newer){       // no new direction taken: work the direction folder again, in place
+            dateDir = reworkDir;
+            haveDate = known = inPlace = true;
+            angleText = numberAngle.match(reworkDir.fileName()).captured(2);
+        }
+    }
     if (!haveDate){
         QMessageBox::warning(this, title, "There is no folder with today's date in\n" +
                              QDir::toNativeSeparators(mirrorPath));
@@ -1897,6 +1915,19 @@ void MainWindow::on_actionAbracadabra_triggered()
                 series = last;
                 nextAngle = maxAngle + 45;
             }
+        }
+        // a direction processed by hand must have its "<angle>.wft" in its folder, or the
+        // stand removal at the end goes without it
+        if (series >= 0){
+            QStringList missing;
+            for (int a : seriesAngles[series])
+                if (!QFileInfo::exists(mirrorDir.filePath(QString("%1-%2/%2.wft").arg(series).arg(a))))
+                    missing << QString("%1-%2\\%2.wft").arg(series).arg(a);
+            if (!missing.isEmpty() &&
+                QMessageBox::question(this, title, "Not found in\n" + QDir::toNativeSeparators(mirrorPath) +
+                    ":\n" + missing.join("\n") + "\n\nWithout it that direction is left out of the stand removal.\n"
+                    "Go on with direction " + QString::number(nextAngle) + QChar(0x00B0) + " anyway?") != QMessageBox::Yes)
+                return;
         }
         if (series < 0)
             series = maxNum < 0 ? 0 : maxNum + 1;
