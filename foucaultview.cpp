@@ -318,14 +318,23 @@ void foucaultView::setSurface(wavefront *wf){
     double offset = set.value("foucault roc offset", 0.).toDouble();
     m_wf = wf;
     mirrorDlg *md = mirrorDlg::get_Instance();
-    // A new mirror (or the first one since the start) starts with the knife at
-    // zero and the grating 6 bands outside focus; another wave front of the
-    // same mirror keeps what was set.
+    // A new mirror (or the first one since the start) starts in auto
+    // collimation (2x), with the knife at the null (as the Null button puts
+    // it, 0 when it cannot be found) and the grating 6 bands outside focus
+    // with a clear centre; another wave front of the same mirror keeps what
+    // was set.
     const bool newMirror = md->roc != m_lastRoc || md->diameter != m_lastDiameter;
     if (newMirror){
         m_lastRoc = md->roc;
         m_lastDiameter = md->diameter;
-        offset = 0.;
+        ui->autocollimation->setChecked(true);
+        ui->h2x->setChecked(true);
+        heightMultiply = 2;
+        ui->nullPb->setEnabled(true);
+        ui->pushButton->setEnabled(false);   // 70% zone: not in auto collimation
+        ui->clearCenterCb->setChecked(true);
+        if (!nullOffset(offset))
+            offset = 0.;
         set.setValue("foucault roc offset", offset);
     }
     double rad = md->diameter/2.;
@@ -1084,27 +1093,13 @@ void foucaultView::on_ronchiOffsetSlider_valueChanged(int value)
 // Ronchi keeps its own offset.
 void foucaultView::on_nullPb_clicked()
 {
+    double offset;
     if (m_wf == nullptr || m_wf->InputZerns.size() < 9)
         return;
-    const double target = -3. * m_wf->InputZerns[8];
-    const bool moving = ui->movingSourceRb->isChecked();
-    mirrorDlg *md = mirrorDlg::get_Instance();
-
-    // The defocus rises monotonically with the offset: bisect.
-    double lo = -0.25 * md->roc, hi = 0.25 * md->roc;
-    if (defocusForOffsetMm(lo, moving) > target || defocusForOffsetMm(hi, moving) < target){
+    if (!nullOffset(offset)){
         QMessageBox::warning(this, tr("Null"), tr("The null is outside +/- a quarter of the ROC."));
         return;
     }
-    for (int i = 0; i < 100; ++i){
-        double mid = 0.5 * (lo + hi);
-        if (defocusForOffsetMm(mid, moving) < target)
-            lo = mid;
-        else
-            hi = mid;
-    }
-    double offset = 0.5 * (lo + hi) / (ui->useMM->isChecked() ? 1.0 : 25.4);
-
     ui->rocOffsetSb->blockSignals(true);
     ui->rocOffsetSb->setValue(offset);
     ui->rocOffsetSb->blockSignals(false);
@@ -1112,6 +1107,31 @@ void foucaultView::on_nullPb_clicked()
     QSettings set;
     set.setValue("foucault roc offset", ui->rocOffsetSb->value());
     on_makePb_clicked();
+}
+
+// The knife offset of the null (in the offset's unit) for the current wave
+// front; false when there is none or it is beyond a quarter of the ROC.
+bool foucaultView::nullOffset(double &offset)
+{
+    if (m_wf == nullptr || m_wf->InputZerns.size() < 9)
+        return false;
+    const double target = -3. * m_wf->InputZerns[8];
+    const bool moving = ui->movingSourceRb->isChecked();
+    mirrorDlg *md = mirrorDlg::get_Instance();
+
+    // The defocus rises monotonically with the offset: bisect.
+    double lo = -0.25 * md->roc, hi = 0.25 * md->roc;
+    if (!(md->roc > 0.) || defocusForOffsetMm(lo, moving) > target || defocusForOffsetMm(hi, moving) < target)
+        return false;
+    for (int i = 0; i < 100; ++i){
+        double mid = 0.5 * (lo + hi);
+        if (defocusForOffsetMm(mid, moving) < target)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    offset = 0.5 * (lo + hi) / (ui->useMM->isChecked() ? 1.0 : 25.4);
+    return true;
 }
 
 

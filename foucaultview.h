@@ -121,6 +121,7 @@ private:
     cv::Mat compute_star_test(int pupil_size, double defocus, double pad, bool use_OPD);
     double getStep();
     double getRonchiStep();
+    bool nullOffset(double &offset);
     double ronchiOffsetPerBand();
     void keepRonchiBands();
     double m_lastRoc = 0.;      // the mirror the default offsets were set for
