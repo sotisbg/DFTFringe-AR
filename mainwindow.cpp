@@ -2103,6 +2103,18 @@ void MainWindow::on_actionAbracadabra_triggered()
         }
         waitReady(60000);
         avg = standRemoved;
+        // the list keeps only the average with the stand removed and the map of the stand;
+        // the interferograms and the average of the last direction go
+        {
+            QList<int> drop;
+            for (int i = m_surfaceManager->m_wavefronts.size() - 1; i >= 0; --i){
+                wavefront *w = m_surfaceManager->m_wavefronts[i];
+                if (w != standRemoved && w != m_surfaceManager->m_standAvg)
+                    drop << i;
+            }
+            m_surfaceManager->deleteWaveFronts(drop);
+            waitReady(30000);
+        }
         m_surfTools->clickRow(m_surfaceManager->m_wavefronts.indexOf(avg));
         m_surfaceManager->writeWavefront(mirrorDir.filePath("AverageStandRemoved.wft"), avg, false);
         // the record is complete: the next Abracadabra works as usual again
@@ -2186,6 +2198,17 @@ void MainWindow::on_actionAbracadabra_triggered()
     bool picOk = m_surfaceManager->m_allContours.save(picPath);
     delete pic;                                  // no window to close
     avg->name = avgOldName;
+    // directions: the previous record and the difference were only for the picture; the
+    // list keeps AverageStandRemoved and the stand
+    if (direction){
+        QList<int> drop;
+        const int iDiff = m_surfaceManager->m_wavefronts.indexOf(diff);
+        const int iPrev = m_surfaceManager->m_wavefronts.indexOf(prev);
+        for (int i : {qMax(iDiff, iPrev), qMin(iDiff, iPrev)})
+            if (i >= 0)
+                drop << i;
+        m_surfaceManager->deleteWaveFronts(drop);
+    }
 
     // 11. mark and click Average in the list
     waitReady(30000);

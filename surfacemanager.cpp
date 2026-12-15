@@ -4055,7 +4055,9 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
     loadComplete();
     // now we have the average of all the counter rotated inputs.  That is the average with stand removed (hopefully.)
     m_standRemoved = m_wavefronts[m_currentNdx];
-    emit nameChanged(m_wavefronts[m_currentNdx]->name, QString("AverageStandRemoved"));
+    // by row, not by name: the list may hold another "Average.wft" (the average of the last
+    // direction in Abracadabra), and a rename by name relabelled that one instead
+    m_surfaceTools->nameChangedN(m_currentNdx, QString("AverageStandRemoved"));
     m_standRemoved->name = QString("AverageStandRemoved");
     int avgNdx = m_currentNdx;  // the index of the average
 
