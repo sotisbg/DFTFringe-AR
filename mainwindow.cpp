@@ -143,7 +143,9 @@ MainWindow::MainWindow(QWidget *parent) :
         QCheckBox *dirs = new QCheckBox("Directions", ui->toolBar);
         dirs->setObjectName("abracadabraDirections");
         dirs->setToolTip("Abracadabra takes today's folder as the next direction of a record taken in\n"
-                         "several directions: 187-0, 187-45, 187-90 ... (4 directions up to 135, 8 up to 315).\n"
+                         "several directions: 187-0, 187-45, 187-90 ... (4 or 8 directions, 45 deg apart).\n"
+                         "The first may be any angle: rename the folder by hand (187-90) and the next ones go on\n"
+                         "from it past 360 (187-135 ... 187-315, 187-0, 187-45).\n"
                          "Each direction is saved in its own folder as <angle>.wft.  After the last one the\n"
                          "stand is removed and the record is saved as 0187.wft / .zrn / .jpg as usual.");
         dirs->setStyleSheet("QCheckBox { font: bold 12px; padding: 0 6px; }");
@@ -1858,6 +1860,33 @@ void MainWindow::on_actionAbracadabra_triggered()
     auto created = [](const QFileInfo &fi){
         return fi.birthTime().isValid() ? fi.birthTime() : fi.lastModified();
     };
+    // The directions of a record are 45 deg apart and may start at any angle (90, 135 ...
+    // 0, 45): the first one is the angle whose neighbour 45 deg below is not taken, the
+    // next one goes on from it past 360.  4 or 8 of them make the record.
+    auto firstAngle = [](const QList<int> &done){
+        QList<int> sorted = done;
+        std::sort(sorted.begin(), sorted.end());
+        for (int a : sorted)
+            if (!done.contains((a + 315) % 360))
+                return a;
+        return sorted.isEmpty() ? 0 : sorted.first();     // all 8 taken
+    };
+    auto nextAngleOf = [&firstAngle](const QList<int> &done){
+        int a = firstAngle(done);
+        for (int k = 0; k < 8 && done.contains(a); ++k)
+            a = (a + 45) % 360;
+        return a;
+    };
+    // the angles of record <num> as its folders on disk are now ("168-90" -> 90)
+    auto anglesOnDisk = [&](int num){
+        QList<int> res;
+        for (const QFileInfo &fi : mirrorDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)){
+            QRegularExpressionMatch na = numberAngle.match(fi.fileName());
+            if (na.hasMatch() && na.captured(1).toInt() == num && !res.contains(na.captured(2).toInt() % 360))
+                res << na.captured(2).toInt() % 360;
+        }
+        return res;
+    };
     const QFileInfoList subdirs = mirrorDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
     for (const QFileInfo &fi : subdirs){
         if (digitsOnly.match(fi.fileName()).hasMatch()){
@@ -1868,7 +1897,8 @@ void MainWindow::on_actionAbracadabra_triggered()
         QRegularExpressionMatch na = numberAngle.match(fi.fileName());
         if (na.hasMatch()){
             maxNum = qMax(maxNum, na.captured(1).toInt());
-            seriesAngles[na.captured(1).toInt()] << na.captured(2).toInt();
+            if (!seriesAngles[na.captured(1).toInt()].contains(na.captured(2).toInt() % 360))
+                seriesAngles[na.captured(1).toInt()] << na.captured(2).toInt() % 360;
             continue;
         }
         if (known)
@@ -1903,17 +1933,17 @@ void MainWindow::on_actionAbracadabra_triggered()
         return;
     }
     // "Directions" next to the button: today's folder becomes the next direction of the open
-    // record (the newest N-angle series without its 0N.wft yet), else direction 0 of a new one.
-    // Directions are 45 deg apart: 4 of them end at 135, 8 at 315.
+    // record (the newest N-angle series without its 0N.wft yet and with fewer than 8
+    // directions), else direction 0 of a new one.  The series goes on 45 deg after its
+    // first direction, past 360 (started at 90: 90 ... 315, 0, 45).
     if (!inPlace && settings.value("abracadabra directions", false).toBool()){
         int series = -1, nextAngle = 0;
         if (!seriesAngles.isEmpty()){
             const int last = seriesAngles.lastKey();
             const QList<int> &done = seriesAngles[last];
-            const int maxAngle = *std::max_element(done.begin(), done.end());
-            if (!QFileInfo::exists(mirrorDir.filePath("0" + QString::number(last) + ".wft")) && maxAngle < 315){
+            if (!QFileInfo::exists(mirrorDir.filePath("0" + QString::number(last) + ".wft")) && done.size() < 8){
                 series = last;
-                nextAngle = maxAngle + 45;
+                nextAngle = nextAngleOf(done);
             }
         }
         // a direction processed by hand must have its "<angle>.wft" in its folder, or the
@@ -2114,14 +2144,23 @@ void MainWindow::on_actionAbracadabra_triggered()
                    .arg(made.size()).arg(removed) +
                    (reused ? QString(", %1 already processed").arg(reused) : QString()));
 
-        // the last direction: 315 ends 8 directions; after 135 ask whether 4 more follow
-        const int angle = angleText.toInt();
-        bool last = (angle == 315);
-        if (angle == 135 && !QDir(mirrorDir.filePath(numberText + "-180")).exists())
+        // the last direction: 8 directions end the record; after 4 ask whether 4 more follow
+        // (not when the 5th is there already).  The series may start at any angle.
+        const QList<int> done = anglesOnDisk(number);
+        const int first = firstAngle(done);
+        bool last = (done.size() >= 8);
+        if (done.size() == 4 && !done.contains((first + 180) % 360)){
+            QStringList four, more;
+            for (int k = 0; k < 4; ++k){
+                four << QString::number((first + 45 * k) % 360);
+                more << QString::number((first + 180 + 45 * k) % 360);
+            }
             last = QMessageBox::question(this, title,
-                       QString("Directions 0, 45, 90 and 135 of record %1 are done.\n\n"
-                               "Yes: remove the stand and save the record 0%1 now (4 directions).\n"
-                               "No: 4 more directions follow (180 ... 315).").arg(numberText)) == QMessageBox::Yes;
+                       QString("Directions %1 of record %2 are done.\n\n"
+                               "Yes: remove the stand and save the record 0%2 now (4 directions).\n"
+                               "No: 4 more directions follow (%3).")
+                           .arg(four.join(", "), numberText, more.join(", "))) == QMessageBox::Yes;
+        }
         if (!last)
             return;
 
