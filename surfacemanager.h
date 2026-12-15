@@ -172,7 +172,6 @@ private slots:
     void surfaceSmoothGBEnabled(bool b);
     void surfaceSmoothGBValue(double value);
     void surfaceGenFinished();
-    void deleteWaveFronts(QList<int> list);
     void averageWavefrontIndices(QList<int> list);
     void igramAccuracy(QList<int> list);
     void transfrom(const QList<int> &list);
@@ -188,6 +187,7 @@ private slots:
     void defocusSetup();
 
 public slots:
+    void deleteWaveFronts(QList<int> list);   // public: Abracadabra Directions keeps only the result and the stand
     void computeZerns();   // public: Abracadabra Directions recomputes after giving the enables back
     void rotateThese(double angle, QList<int> list);
     void removeDemoWaveFronts();
