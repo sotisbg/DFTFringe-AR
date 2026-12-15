@@ -1185,13 +1185,11 @@ void foucaultView::on_pushButton_clicked()
 
 void foucaultView::on_autocollimation_clicked(bool checked)
 {
-    // setChecked() does not emit clicked(), so heightMultiply has to follow
-    // here - before, the 2X button lit up while the image stayed at 1X.
-    if (checked)
-        ui->h2x->setChecked(true);
-    else
-        ui->h1x->setChecked(true);
-    heightMultiply = checked ? 2 : 1;
+    // AR (15.12.2026): auto collimation no longer switches the surface height
+    // to 2x; it stays at 1x either way (setChecked() does not emit clicked(),
+    // so heightMultiply follows here).
+    ui->h1x->setChecked(true);
+    heightMultiply = 1;
     keepRonchiBands();
     ui->nullPb->setEnabled(checked);
     ui->pushButton->setEnabled(!checked);   // 70% zone: not in auto collimation
