@@ -2327,28 +2327,35 @@ void MainWindow::abracadabraRun()
                     empty << name;
             }
             const QString where = QDir::toNativeSeparators(mirrorDir.absolutePath());
+            // not 4 or 8 directions yet (a gap filled by hand, 4-135 next to 4-0 ... 4-180):
+            // the directions not processed are, the record is finished later (8, or 4 asked)
             if (folders.size() != 4 && folders.size() != 8){
-                QMessageBox::warning(this, title, QString("Record %1 in\n%2\nhas %3 directions (%4); a record has 4 or 8.\n"
-                                     "There is no folder with today's date either.")
-                                     .arg(sN).arg(where).arg(folders.size()).arg((have + todo + empty).join(", ")));
+                if (!todo.isEmpty() &&
+                    QMessageBox::question(this, title,
+                        QString("Record %1 in\n%2\nhas %3 directions (%4).\n\nDirections to process: %5\n\nProcess them now?")
+                            .arg(sN).arg(where).arg(folders.size()).arg((have + todo + empty).join(", "), todo.join(", "))) == QMessageBox::Yes)
+                    m_abraQueue = pending;
+                if (!todo.isEmpty())
+                    return;
+            }
+            else {
+                if (!empty.isEmpty()){
+                    QMessageBox::warning(this, title, QString("Record %1: no interferograms and no <angle>.wft in\n%2")
+                                         .arg(sN).arg(empty.join(", ")));
+                    return;
+                }
+                const QString q = QString("Record %1 is not saved yet (0%1.wft) and there is no folder with today's date in\n%2\n\n"
+                                          "Directions averaged already: %3\nDirections to process: %4\n\n"
+                                          "Process them, remove the stand and save the record 0%1 now?")
+                                  .arg(sN).arg(where, have.isEmpty() ? QString("none") : have.join(", "),
+                                               todo.isEmpty() ? QString("none") : todo.join(", "));
+                if (QMessageBox::question(this, title, q) == QMessageBox::Yes){
+                    m_abraQueue = pending;
+                    m_abraFinish = sN;
+                    m_abraStart = mirrorDir.absolutePath();
+                }
                 return;
             }
-            if (!empty.isEmpty()){
-                QMessageBox::warning(this, title, QString("Record %1: no interferograms and no <angle>.wft in\n%2")
-                                     .arg(sN).arg(empty.join(", ")));
-                return;
-            }
-            const QString q = QString("Record %1 is not saved yet (0%1.wft) and there is no folder with today's date in\n%2\n\n"
-                                      "Directions averaged already: %3\nDirections to process: %4\n\n"
-                                      "Process them, remove the stand and save the record 0%1 now?")
-                              .arg(sN).arg(where, have.isEmpty() ? QString("none") : have.join(", "),
-                                           todo.isEmpty() ? QString("none") : todo.join(", "));
-            if (QMessageBox::question(this, title, q) == QMessageBox::Yes){
-                m_abraQueue = pending;
-                m_abraFinish = sN;
-                m_abraStart = mirrorDir.absolutePath();
-            }
-            return;
         }
     }
     // Directions on: direction folders of the open record taken but not processed yet (with
