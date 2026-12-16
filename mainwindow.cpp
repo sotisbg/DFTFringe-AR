@@ -2422,6 +2422,7 @@ void MainWindow::abracadabraRun()
             }
         }
         QStringList pending, pendingNames;    // directions of the open record without <angle>.wft
+        QStringList emptyNames;               // ... and without interferograms either
         if (series >= 0){
             int a = firstAngle(done);
             for (int k = 0; k < 8; ++k, a = (a + 45) % 360){
@@ -2429,13 +2430,17 @@ void MainWindow::abracadabraRun()
                     continue;
                 const QString name = QString("%1-%2").arg(series).arg(a);
                 const QString path = mirrorDir.filePath(name);
-                if (!QFileInfo::exists(QDir(path).filePath(QString::number(a) + ".wft")) && !listIgrams(path).isEmpty()){
-                    pending << path;
-                    pendingNames << name;
+                if (!QFileInfo::exists(QDir(path).filePath(QString::number(a) + ".wft"))){
+                    if (listIgrams(path).isEmpty())
+                        emptyNames << name;
+                    else {
+                        pending << path;
+                        pendingNames << name;
+                    }
                 }
             }
         }
-        if (!dates.isEmpty() && (dates.size() > 1 || !pending.isEmpty())){
+        if (!dates.isEmpty() && (dates.size() > 1 || !pending.isEmpty() || (series >= 0 && done.size() >= 8))){
             if (series < 0){
                 series = maxNum < 0 ? 0 : maxNum + 1;
                 done.clear();
@@ -2453,8 +2458,26 @@ void MainWindow::abracadabraRun()
                 targets << QString("%1-%2").arg(series).arg(a);
                 lines << names.last() + "  ->  " + targets.last();
             }
+            // 8 directions already: the record may be finished first (asked 16.12.2026) - its
+            // directions not processed yet, then the stand and 0N; the date folder is left
+            // for the next Abracadabra (a new record then)
             if (names.isEmpty()){
-                QMessageBox::warning(this, title, QString("Record %1 has 8 directions already.").arg(series));
+                if (!emptyNames.isEmpty()){
+                    QMessageBox::warning(this, title, QString("Record %1 has 8 directions already, and no interferograms "
+                                         "and no <angle>.wft in\n%2").arg(series).arg(emptyNames.join(", ")));
+                    return;
+                }
+                const QString q = QString("Record %1 has 8 directions already and is not saved yet (0%1.wft).\n\n"
+                                          "Yes: finish record %1 now - %2remove the stand and save 0%1. "
+                                          "%3 is left for the next Abracadabra.\nNo: stop.")
+                                  .arg(series)
+                                  .arg(pendingNames.isEmpty() ? QString() : "process " + pendingNames.join(", ") + ", ",
+                                       dates.first().fileName());
+                if (QMessageBox::question(this, title, q) == QMessageBox::Yes){
+                    m_abraQueue = pending;
+                    m_abraFinish = series;
+                    m_abraStart = mirrorDir.absolutePath();
+                }
                 return;
             }
             const QString q = QString("Directions of record %1, processed one by one in this order:\n\n%2%3\n\nGo on?")
