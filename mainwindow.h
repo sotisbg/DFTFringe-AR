@@ -312,6 +312,7 @@ private:
     QString m_abraForced;          // the folder to process in place (one of the queue)
     QString m_abraStart;           // the folder to start from instead of the current wave front
     bool m_abraBatch = false;      // working the queue: do not look for unprocessed folders again
+    int m_abraFinish = -1;         // finishing record N (no new date folder): the queue, then the stand and 0N
     void selectTool(const QString & tabName);
     void setCurrentFile(const QString &fileName);
     void updateRecentFileActions();

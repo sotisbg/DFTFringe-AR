@@ -1736,6 +1736,11 @@ void MainWindow::on_actionSave_Zernike_file_triggered()
 // 168-45 ...) but have no <angle>.wft yet is found by the first run, which asks and leaves
 // them in m_abraQueue; they are then worked one by one, in direction order, and a new date
 // folder next to them (if there is one) last, as the next direction.
+//
+// With no new date folder at all, the newest record not saved yet (no 0N.wft) is finished,
+// Directions on or off: its directions without <angle>.wft are processed (m_abraQueue),
+// then a last run (m_abraFinish) removes the stand and saves 0N.  A record in one folder
+// renamed already ("12", no 012.wft) is processed in place.
 void MainWindow::on_actionAbracadabra_triggered()
 {
     static bool running = false;
@@ -1751,23 +1756,28 @@ void MainWindow::on_actionAbracadabra_triggered()
             w->m_abraForced.clear();
             w->m_abraStart.clear();
             w->m_abraBatch = w->m_abraThenDate = false;
+            w->m_abraFinish = -1;
         }
     } reset{running, this};
     m_abraQueue.clear();
     m_abraForced.clear();
     m_abraStart.clear();
     m_abraBatch = m_abraThenDate = false;
+    m_abraFinish = -1;
 
     abracadabraRun();
-    if (m_abraQueue.isEmpty())
+    if (m_abraQueue.isEmpty() && m_abraFinish < 0)
         return;
 
     m_abraBatch = true;
     const QStringList queue = m_abraQueue;
     const bool thenDate = m_abraThenDate;
-    const QDir mirrorDir = QFileInfo(queue.first()).absoluteDir();
+    const int finish = m_abraFinish;
     QRegularExpression numberAngle("^(\\d+)-(\\d+)$");
-    const QString recordWft = mirrorDir.filePath("0" + numberAngle.match(QFileInfo(queue.first()).fileName()).captured(1) + ".wft");
+    // finishing a record: m_abraStart is its mirror folder, the queue may be empty
+    const QString recordWft = finish >= 0
+        ? QDir(m_abraStart).filePath("0" + QString::number(finish) + ".wft")
+        : QFileInfo(queue.first()).absoluteDir().filePath("0" + numberAngle.match(QFileInfo(queue.first()).fileName()).captured(1) + ".wft");
     // the wave fronts of a direction are saved in its <angle>.wft: they leave the list before
     // the next direction, so that 8 directions of interferograms are not kept in memory
     int before = -1;
@@ -1793,6 +1803,15 @@ void MainWindow::on_actionAbracadabra_triggered()
             return;                     // it stopped; its message has been shown
     }
     m_abraForced.clear();
+    if (finish >= 0){
+        // all directions have their <angle>.wft: the stand and the record 0N (m_abraStart and
+        // m_abraFinish tell abracadabraRun() to do only that)
+        if (!QFileInfo::exists(recordWft)){
+            dropPrevious();
+            abracadabraRun();
+        }
+        return;
+    }
     if (thenDate && !QFileInfo::exists(recordWft)){
         dropPrevious();
         m_abraStart = queue.last();     // the new date folder is found next to the last direction
@@ -1846,14 +1865,22 @@ void MainWindow::abracadabraRun()
         return false;
     };
 
-    // images of a folder, in natural order (IMG_999 before IMG_1000)
+    // images of a folder, in natural order (IMG_999 before IMG_1000); the picture of a record
+    // (02.jpg next to 02.wft in the mirror folder) is not an interferogram - with it the
+    // mirror folder was taken for a folder of interferograms
     auto listIgrams = [](const QString &dirPath){
         QStringList res;
         const QStringList ext = {"jpg", "jpeg", "png", "bmp", "tif", "tiff"};
-        const QFileInfoList files = QDir(dirPath).entryInfoList(QDir::Files);
-        for (const QFileInfo &fi : files)
+        static const QRegularExpression digitsName("^\\d+$");
+        const QDir dir(dirPath);
+        const QFileInfoList files = dir.entryInfoList(QDir::Files);
+        for (const QFileInfo &fi : files){
+            if (digitsName.match(fi.completeBaseName()).hasMatch() &&
+                QFileInfo::exists(dir.filePath(fi.completeBaseName() + ".wft")))
+                continue;
             if (ext.contains(fi.suffix().toLower()) || RawImage::isRawFile(fi.absoluteFilePath()))
                 res << fi.absoluteFilePath();
+        }
         QCollator collator;
         collator.setNumericMode(true);
         collator.setCaseSensitivity(Qt::CaseInsensitive);
@@ -1887,7 +1914,12 @@ void MainWindow::abracadabraRun()
     bool ownNumber = false;    // ... and its number is its name
     QString angleText;         // ... and it is one direction of a record ("186-45": "45")
     QFileInfo reworkDir;       // a direction folder that is taken again only if no newer folder is there
-    if (!mirrorPath.isEmpty() && mirrorPath != "." && QDir(mirrorPath).exists() &&
+    // finishing a record: m_abraStart is the mirror folder itself
+    const bool finishOnly = m_abraFinish >= 0 && m_abraForced.isEmpty();
+    if (finishOnly){
+        // nothing to look for
+    }
+    else if (!mirrorPath.isEmpty() && mirrorPath != "." && QDir(mirrorPath).exists() &&
         !listIgrams(mirrorPath).isEmpty()){
         dateDir = QFileInfo(mirrorPath);
         haveDate = known = true;
@@ -1916,6 +1948,214 @@ void MainWindow::abracadabraRun()
     QDir mirrorDir(mirrorPath);
     if (mirrorPath.isEmpty() || mirrorPath == "." || !mirrorDir.exists()){
         QMessageBox::warning(this, title, "There is no last opened folder. Open the mirror or an interferogram first.");
+        return;
+    }
+
+    // wait until the surfaces are made and the surface tools are enabled again
+    auto waitReady = [this](int ms){
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < ms &&
+               !(m_surfaceManager->m_surface_finished && m_surfTools->isEnabled())){
+            QApplication::processEvents(QEventLoop::AllEvents, 50);
+            QThread::msleep(10);
+        }
+    };
+
+    // A direction is worked with the terms of "Enable All" (astigmatism, trefoil and up)
+    // but without Z8, and so are the average of the directions and the record 0N; the
+    // user's own enables come back when Abracadabra is done, also on an early return.
+    struct EnablesBack {
+        std::vector<bool> saved;
+        SurfaceManager *sm;
+        bool active;
+        void restore(bool recompute){
+            if (!active)
+                return;
+            active = false;
+            zernEnables = saved;
+            if (recompute)
+                sm->computeZerns();
+        }
+        ~EnablesBack(){ restore(true); }
+    };
+    auto directionEnables = [](){
+        for (size_t z = 0; z < zernEnables.size(); ++z)
+            zernEnables[z] = (z == 4 || z == 5 || z >= 9);
+    };
+
+    // stand removal over all directions of a record (their <angle>.wft), as the wizard does
+    // it; the list keeps only the average with the stand removed and the map of the stand,
+    // which is saved as AverageStandRemoved.wft.  nullptr when it failed (message shown).
+    auto removeStand = [&](const QString &numberText, int &directions) -> wavefront * {
+        QList<rotationDef *> rotations;
+        const bool ccw = settings.value("stand astig ccw", true).toBool();
+        for (int a = 0; a <= 315; a += 45){
+            const QString f = mirrorDir.filePath(QString("%1-%2/%2.wft").arg(numberText).arg(a));
+            if (QFile::exists(f))
+                rotations << new rotationDef(f, ccw ? -a : a);
+        }
+        directions = rotations.size();
+        define_input *page = new define_input(nullptr);
+        page->showWork->setChecked(false);
+        AstigReportPdfName = mirrorDir.filePath("0" + numberText + " stand.pdf");
+        progPrefix = QString("Record %1").arg(numberText);
+        showProgress(QString("removing the stand (%1 directions)").arg(rotations.size()));
+        const int beforeStand = m_surfaceManager->m_wavefronts.size();
+        m_surfaceManager->m_askUnbalancedRotations = false;   // 4 directions 45 deg apart leave coma unbalanced; the PDF says so
+        m_surfaceManager->m_standRemoved = nullptr;
+        m_surfaceManager->computeStandAstig(page, rotations);
+        m_surfaceManager->m_askUnbalancedRotations = true;
+        delete page;
+        qDeleteAll(rotations);
+        // The average of the directions with the stand removed is m_standRemoved.  It is
+        // NOT the last wave front: computeStandAstig() adds the map of the stand itself
+        // ("Average Stand effects.") after it - 2.13 took that one and saved the stand
+        // as AverageStandRemoved.wft and as the record 0N.
+        wavefront *standRemoved = m_surfaceManager->m_standRemoved;
+        if (m_surfaceManager->m_wavefronts.size() <= beforeStand || standRemoved == nullptr ||
+            !m_surfaceManager->m_wavefronts.contains(standRemoved)){
+            QMessageBox::warning(this, title, "The stand was not removed. Run Test Stand Astig Removal by hand.");
+            return nullptr;
+        }
+        waitReady(60000);
+        // the interferograms and the average of the last direction go
+        {
+            QList<int> drop;
+            for (int i = m_surfaceManager->m_wavefronts.size() - 1; i >= 0; --i){
+                wavefront *w = m_surfaceManager->m_wavefronts[i];
+                if (w != standRemoved && w != m_surfaceManager->m_standAvg)
+                    drop << i;
+            }
+            m_surfaceManager->deleteWaveFronts(drop);
+            waitReady(30000);
+        }
+        m_surfTools->clickRow(m_surfaceManager->m_wavefronts.indexOf(standRemoved));
+        m_surfaceManager->writeWavefront(mirrorDir.filePath("AverageStandRemoved.wft"), standRemoved, false);
+        // the record is complete: the next Abracadabra works as usual again
+        if (QCheckBox *dirs = ui->toolBar->findChild<QCheckBox *>("abracadabraDirections"))
+            dirs->setChecked(false);          // its toggled() stores the setting
+        return standRemoved;
+    };
+
+    // 7.-11. the record 0N.wft / .zrn in the mirror folder, the difference to the previous
+    // record and the picture of the three.  A record of directions keeps in the list, next to
+    // AverageStandRemoved and the stand, the previous record, this record (0N.wft read back)
+    // and the difference (asked 16.12.2026).  problems: text that makes it a message box.
+    auto saveRecord = [&](int number, wavefront *avg, bool direction, const QString &head,
+                          const QString &problems, const QString &okText){
+        const QString numberText = QString::number(number);
+        const QString record = "0" + numberText;     // 0 + number of the folder; the name in the list stays "Average"
+        // 7. wave front and Zernike file with the same number, in the mirror folder
+        const QString wftPath = mirrorDir.filePath(record + ".wft");
+        const QString zrnPath = mirrorDir.filePath(record + ".zrn");
+        const QString picPath = mirrorDir.filePath(record + ".jpg");
+        for (const QString &p : {wftPath, zrnPath, picPath}){
+            if (QFile::exists(p) &&
+                QMessageBox::question(this, title, QDir::toNativeSeparators(p) + " exists. Overwrite?") != QMessageBox::Yes)
+                return;
+        }
+        m_surfaceManager->writeWavefront(wftPath, avg, false);
+        bool zrnOk;
+        {
+            zernikeEditDlg zdlg(m_surfaceManager, this);
+            zrnOk = zdlg.importCurrentAndSaveAs(zrnPath);
+        }
+
+        // 8. the record before this one: the highest number below ours
+        QString prevPath;
+        int prevNum = -1;
+        QRegularExpression wftName("^(\\d+)\\.wft$", QRegularExpression::CaseInsensitiveOption);
+        const QFileInfoList wfts = mirrorDir.entryInfoList(QStringList() << "*.wft", QDir::Files);
+        for (const QFileInfo &fi : wfts){
+            QRegularExpressionMatch m = wftName.match(fi.fileName());
+            if (!m.hasMatch())
+                continue;
+            int v = m.captured(1).toInt();     // 04.wft is record 4, like folder 4
+            if (v < number && v > prevNum){
+                prevNum = v;
+                prevPath = fi.absoluteFilePath();
+            }
+        }
+        const QString report = head + QString("\nSaved %1%2")
+                         .arg(QDir::toNativeSeparators(wftPath),
+                              zrnOk ? ("\nand " + QDir::toNativeSeparators(zrnPath))
+                                    : QString("\n(the Zernike file could not be saved)"));
+        if (prevNum < 0){
+            waitReady(30000);
+            statusBar()->showMessage("Abracadabra: done (no previous record)");
+            m_surfTools->clickRow(m_surfaceManager->m_wavefronts.indexOf(avg));
+            if (!zrnOk || !problems.isEmpty())
+                QMessageBox::warning(this, title, report + problems);
+            else
+                showOk(QString("OK  %1, no previous record").arg(record));
+            return;
+        }
+
+        // 9. read the previous record and subtract it from the last one
+        try {
+            m_surfaceManager->loadWavefront(prevPath);
+        } catch (int) {
+            QMessageBox::warning(this, title, report + "\n\nCould not read " + QDir::toNativeSeparators(prevPath));
+            return;
+        }
+        wavefront *prev = m_surfaceManager->m_wavefronts.back();
+        waitReady(60000);
+        // directions: this record is read back from 0N.wft and stays in the list as its own
+        // wave front.  Otherwise, for the difference and the picture, the average carries the
+        // new name (05.wft - 04.wft); in the list it stays "Average" and gets its old name back.
+        wavefront *cur = avg;
+        const QString avgOldName = avg->name;
+        if (direction){
+            try {
+                m_surfaceManager->loadWavefront(wftPath);
+                cur = m_surfaceManager->m_wavefronts.back();
+                waitReady(60000);
+            } catch (int) {
+                cur = avg;
+            }
+        }
+        if (cur == avg)
+            avg->name = record + ".wft";
+        m_surfaceManager->subtract(cur, prev, false);
+        wavefront *diff = m_surfaceManager->m_wavefronts.back();
+        waitReady(60000);
+
+        // 10. mark the three, draw them in 3 columns and save the picture
+        QList<int> three;
+        three << m_surfaceManager->m_wavefronts.indexOf(prev)
+              << m_surfaceManager->m_wavefronts.indexOf(cur)
+              << m_surfaceManager->m_wavefronts.indexOf(diff);
+        m_surfTools->selectIndices(three);
+        QWidget *pic = m_surfaceManager->buildAllContours(three, 3);
+        bool picOk = m_surfaceManager->m_allContours.save(picPath);
+        delete pic;                                  // no window to close
+        avg->name = avgOldName;
+
+        // 11. mark and click Average in the list
+        waitReady(30000);
+        activateWindow();
+        m_surfTools->clickRow(m_surfaceManager->m_wavefronts.indexOf(avg));
+        statusBar()->showMessage("Abracadabra: done, " + QString::number(number) + " saved");
+        if (!picOk || !zrnOk || !problems.isEmpty())
+            QMessageBox::warning(this, title, report + (picOk ? QString() : "\n\nThe picture could not be saved.") + problems);
+        else
+            showOk(okText);
+    };
+
+    // finishing a record whose directions all have their <angle>.wft now (see below): only
+    // the stand and the record 0N
+    if (finishOnly){
+        EnablesBack enablesBack{zernEnables, m_surfaceManager, true};
+        directionEnables();
+        const QString numberText = QString::number(m_abraFinish);
+        int directions = 0;
+        wavefront *avg = removeStand(numberText, directions);
+        if (avg == nullptr)
+            return;
+        saveRecord(m_abraFinish, avg, true,
+                   QString("Record %1: the stand removed from %2 directions.").arg(numberText).arg(directions),
+                   QString(), QString("OK  0%1: stand removed from %2 directions").arg(numberText).arg(directions));
         return;
     }
 
@@ -1994,6 +2234,75 @@ void MainWindow::abracadabraRun()
             dateDir = reworkDir;
             haveDate = known = inPlace = true;
             angleText = numberAngle.match(reworkDir.fileName()).captured(2);
+        }
+    }
+    // No new date folder next to the direction folders of the newest record (N-0 ... 4 or 8
+    // of them) and the record has no 0N.wft yet: the record is finished, with Directions on
+    // or off (asked 16.12.2026).  The directions with their <angle>.wft are taken as they
+    // are, the others are processed, then the stand is removed and 0N saved.
+    bool dateFolder = false;          // a folder with interferograms not named as a number
+    for (const QFileInfo &fi : subdirs)
+        if (!digitsOnly.match(fi.fileName()).hasMatch() && !numberAngle.match(fi.fileName()).hasMatch() &&
+            !listIgrams(fi.absoluteFilePath()).isEmpty()){
+            dateFolder = true;
+            break;
+        }
+    // The same for a record in one folder, renamed already ("12") but without its 012.wft:
+    // with no new date folder it is processed in place, as if it had been opened (asked
+    // 16.12.2026; before, from the mirror folder, "no folder with today's date").
+    if (!m_abraBatch && !known && !dateFolder && maxNum >= 0 && !seriesAngles.contains(maxNum)){
+        const QFileInfo single(mirrorDir.filePath(QString::number(maxNum)));
+        if (single.isDir() && !QFileInfo::exists(mirrorDir.filePath("0" + QString::number(maxNum) + ".wft")) &&
+            !listIgrams(single.absoluteFilePath()).isEmpty()){
+            dateDir = single;
+            haveDate = known = inPlace = ownNumber = true;
+            angleText.clear();
+            reworkDir = QFileInfo();
+        }
+    }
+    if (!m_abraBatch && !seriesAngles.isEmpty() && seriesAngles.lastKey() == maxNum){
+        const int sN = seriesAngles.lastKey();
+        if (!dateFolder && !QFileInfo::exists(mirrorDir.filePath("0" + QString::number(sN) + ".wft"))){
+            const QList<int> &folders = seriesAngles[sN];
+            QStringList have, todo, empty, pending;
+            int a = firstAngle(folders);
+            for (int k = 0; k < 8; ++k, a = (a + 45) % 360){
+                if (!folders.contains(a))
+                    continue;
+                const QString name = QString("%1-%2").arg(sN).arg(a);
+                const QString path = mirrorDir.filePath(name);
+                if (QFileInfo::exists(QDir(path).filePath(QString::number(a) + ".wft")))
+                    have << name;
+                else if (QDir(path).exists() && !listIgrams(path).isEmpty()){
+                    todo << name;
+                    pending << path;
+                }
+                else
+                    empty << name;
+            }
+            const QString where = QDir::toNativeSeparators(mirrorDir.absolutePath());
+            if (folders.size() != 4 && folders.size() != 8){
+                QMessageBox::warning(this, title, QString("Record %1 in\n%2\nhas %3 directions (%4); a record has 4 or 8.\n"
+                                     "There is no folder with today's date either.")
+                                     .arg(sN).arg(where).arg(folders.size()).arg((have + todo + empty).join(", ")));
+                return;
+            }
+            if (!empty.isEmpty()){
+                QMessageBox::warning(this, title, QString("Record %1: no interferograms and no <angle>.wft in\n%2")
+                                     .arg(sN).arg(empty.join(", ")));
+                return;
+            }
+            const QString q = QString("Record %1 is not saved yet (0%1.wft) and there is no folder with today's date in\n%2\n\n"
+                                      "Directions averaged already: %3\nDirections to process: %4\n\n"
+                                      "Process them, remove the stand and save the record 0%1 now?")
+                              .arg(sN).arg(where, have.isEmpty() ? QString("none") : have.join(", "),
+                                           todo.isEmpty() ? QString("none") : todo.join(", "));
+            if (QMessageBox::question(this, title, q) == QMessageBox::Yes){
+                m_abraQueue = pending;
+                m_abraFinish = sN;
+                m_abraStart = mirrorDir.absolutePath();
+            }
+            return;
         }
     }
     // Directions on: direction folders of the open record taken but not processed yet (with
@@ -2101,39 +2410,12 @@ void MainWindow::abracadabraRun()
     const QString igramDir = inPlace ? dateDir.absoluteFilePath() : mirrorDir.filePath(folderName);
     const QStringList igrams = listIgrams(igramDir);
 
-    // A direction is worked with the terms of "Enable All" (astigmatism, trefoil and up)
-    // but without Z8, and so are the average of the directions and the record 0N; the
-    // user's own enables come back when Abracadabra is done, also on an early return.
-    struct EnablesBack {
-        std::vector<bool> saved;
-        SurfaceManager *sm;
-        bool active;
-        void restore(bool recompute){
-            if (!active)
-                return;
-            active = false;
-            zernEnables = saved;
-            if (recompute)
-                sm->computeZerns();
-        }
-        ~EnablesBack(){ restore(true); }
-    } enablesBack{zernEnables, m_surfaceManager, false};
+    // a direction: "Enable All" without Z8 (EnablesBack above)
+    EnablesBack enablesBack{zernEnables, m_surfaceManager, false};
     if (direction){
         enablesBack.active = true;
-        for (size_t z = 0; z < zernEnables.size(); ++z)
-            zernEnables[z] = (z == 4 || z == 5 || z >= 9);
+        directionEnables();
     }
-
-    // wait until the surfaces are made and the surface tools are enabled again
-    auto waitReady = [this](int ms){
-        QElapsedTimer t;
-        t.start();
-        while (t.elapsed() < ms &&
-               !(m_surfaceManager->m_surface_finished && m_surfTools->isEnabled())){
-            QApplication::processEvents(QEventLoop::AllEvents, 50);
-            QThread::msleep(10);
-        }
-    };
 
     // 4. all interferograms, with the current DFTFringe settings (the way the batch does it)
     QList<wavefront *> made;
@@ -2225,7 +2507,6 @@ void MainWindow::abracadabraRun()
     }
     waitReady(60000);
     wavefront *avg = m_surfaceManager->m_wavefronts.back();
-    const QString record = "0" + numberText;     // 0 + number of the folder; the name in the list stays "Average"
 
     // one direction of a record ("186-45"): the wave front goes into its own folder as
     // "45.wft", next to Accuracy.pdf; no Zernike file, no difference to the previous record
@@ -2250,6 +2531,9 @@ void MainWindow::abracadabraRun()
             showOk(QString("OK  %1/%2.wft: %3 averaged, %4 removed").arg(dirName, angleText)
                    .arg(made.size()).arg(removed) +
                    (reused ? QString(", %1 already processed").arg(reused) : QString()));
+        // finishing a record: the stand and 0N come after its last direction (the wrapper)
+        if (m_abraFinish >= 0)
+            return;
 
         // the last direction: 8 directions end the record; after 4 ask whether 4 more follow
         // (not when the 5th is there already).  The series may start at any angle.
@@ -2275,155 +2559,19 @@ void MainWindow::abracadabraRun()
         // stand removal over all directions of this record, as the wizard does it;
         // the average of the directions and the record 0N keep "Enable All" without Z8,
         // the user's own enables come back at the very end
-        QList<rotationDef *> rotations;
-        const bool ccw = settings.value("stand astig ccw", true).toBool();
-        for (int a = 0; a <= 315; a += 45){
-            const QString f = mirrorDir.filePath(QString("%1-%2/%2.wft").arg(numberText).arg(a));
-            if (QFile::exists(f))
-                rotations << new rotationDef(f, ccw ? -a : a);
-        }
-        define_input *page = new define_input(nullptr);
-        page->showWork->setChecked(false);
-        AstigReportPdfName = mirrorDir.filePath("0" + numberText + " stand.pdf");
-        progPrefix = QString("Record %1").arg(numberText);
-        showProgress(QString("removing the stand (%1 directions)").arg(rotations.size()));
-        const int beforeStand = m_surfaceManager->m_wavefronts.size();
-        m_surfaceManager->m_askUnbalancedRotations = false;   // 4 directions 45 deg apart leave coma unbalanced; the PDF says so
-        m_surfaceManager->m_standRemoved = nullptr;
-        m_surfaceManager->computeStandAstig(page, rotations);
-        m_surfaceManager->m_askUnbalancedRotations = true;
-        delete page;
-        qDeleteAll(rotations);
-        // The average of the directions with the stand removed is m_standRemoved.  It is
-        // NOT the last wave front: computeStandAstig() adds the map of the stand itself
-        // ("Average Stand effects.") after it - 2.13 took that one and saved the stand
-        // as AverageStandRemoved.wft and as the record 0N.
-        wavefront *standRemoved = m_surfaceManager->m_standRemoved;
-        if (m_surfaceManager->m_wavefronts.size() <= beforeStand || standRemoved == nullptr ||
-            !m_surfaceManager->m_wavefronts.contains(standRemoved)){
-            QMessageBox::warning(this, title, "The stand was not removed. Run Test Stand Astig Removal by hand.");
+        int directions = 0;
+        avg = removeStand(numberText, directions);
+        if (avg == nullptr)
             return;
-        }
-        waitReady(60000);
-        avg = standRemoved;
-        // the list keeps only the average with the stand removed and the map of the stand;
-        // the interferograms and the average of the last direction go
-        {
-            QList<int> drop;
-            for (int i = m_surfaceManager->m_wavefronts.size() - 1; i >= 0; --i){
-                wavefront *w = m_surfaceManager->m_wavefronts[i];
-                if (w != standRemoved && w != m_surfaceManager->m_standAvg)
-                    drop << i;
-            }
-            m_surfaceManager->deleteWaveFronts(drop);
-            waitReady(30000);
-        }
-        m_surfTools->clickRow(m_surfaceManager->m_wavefronts.indexOf(avg));
-        m_surfaceManager->writeWavefront(mirrorDir.filePath("AverageStandRemoved.wft"), avg, false);
-        // the record is complete: the next Abracadabra works as usual again
-        if (QCheckBox *dirs = ui->toolBar->findChild<QCheckBox *>("abracadabraDirections"))
-            dirs->setChecked(false);          // its toggled() stores the setting
         // ... and on to the record 0N.wft / .zrn / .jpg below
     }
 
-    // 7. wave front and Zernike file with the same number, in the mirror folder
-    const QString wftPath = mirrorDir.filePath(record + ".wft");
-    const QString zrnPath = mirrorDir.filePath(record + ".zrn");
-    const QString picPath = mirrorDir.filePath(record + ".jpg");
-    for (const QString &p : {wftPath, zrnPath, picPath}){
-        if (QFile::exists(p) &&
-            QMessageBox::question(this, title, QDir::toNativeSeparators(p) + " exists. Overwrite?") != QMessageBox::Yes)
-            return;
-    }
-    m_surfaceManager->writeWavefront(wftPath, avg, false);
-    bool zrnOk;
-    {
-        zernikeEditDlg zdlg(m_surfaceManager, this);
-        zrnOk = zdlg.importCurrentAndSaveAs(zrnPath);
-    }
-
-    // 8. the record before this one: the highest number below ours
-    QString prevPath;
-    int prevNum = -1;
-    QRegularExpression wftName("^(\\d+)\\.wft$", QRegularExpression::CaseInsensitiveOption);
-    const QFileInfoList wfts = mirrorDir.entryInfoList(QStringList() << "*.wft", QDir::Files);
-    for (const QFileInfo &fi : wfts){
-        QRegularExpressionMatch m = wftName.match(fi.fileName());
-        if (!m.hasMatch())
-            continue;
-        int v = m.captured(1).toInt();     // 04.wft is record 4, like folder 4
-        if (v < number && v > prevNum){
-            prevNum = v;
-            prevPath = fi.absoluteFilePath();
-        }
-    }
-    QString report = QString("%1 interferograms, %2 far out removed, %3 averaged.\nSaved %4%5")
-                     .arg(igrams.size() - skipped.size()).arg(removed).arg(made.size())
-                     .arg(QDir::toNativeSeparators(wftPath),
-                          zrnOk ? ("\nand " + QDir::toNativeSeparators(zrnPath))
-                                : QString("\n(the Zernike file could not be saved)"));
-    if (prevNum < 0){
-        waitReady(30000);
-        statusBar()->showMessage("Abracadabra: done (no previous record)");
-        m_surfTools->clickRow(m_surfaceManager->m_wavefronts.indexOf(avg));
-        if (!zrnOk || accPdf.isEmpty() || !skipped.isEmpty())
-            QMessageBox::warning(this, title, report +
-                (accPdf.isEmpty() ? QString("\n\nAccuracy.pdf could not be saved.") : QString()) + skippedText);
-        else
-            showOk(QString("OK  %1, no previous record").arg(record));
-        return;
-    }
-
-    // 9. read the previous record and subtract it from the last one
-    try {
-        m_surfaceManager->loadWavefront(prevPath);
-    } catch (int) {
-        QMessageBox::warning(this, title, report + "\n\nCould not read " + QDir::toNativeSeparators(prevPath));
-        return;
-    }
-    wavefront *prev = m_surfaceManager->m_wavefronts.back();
-    waitReady(60000);
-    // for the difference and the picture the average carries the new name (05.wft - 04.wft);
-    // in the list it stays "Average" and gets its old name back afterwards
-    const QString avgOldName = avg->name;
-    avg->name = record + ".wft";
-    m_surfaceManager->subtract(avg, prev, false);
-    wavefront *diff = m_surfaceManager->m_wavefronts.back();
-    waitReady(60000);
-
-    // 10. mark the three, draw them in 3 columns and save the picture
-    QList<int> three;
-    three << m_surfaceManager->m_wavefronts.indexOf(prev)
-          << m_surfaceManager->m_wavefronts.indexOf(avg)
-          << m_surfaceManager->m_wavefronts.indexOf(diff);
-    m_surfTools->selectIndices(three);
-    QWidget *pic = m_surfaceManager->buildAllContours(three, 3);
-    bool picOk = m_surfaceManager->m_allContours.save(picPath);
-    delete pic;                                  // no window to close
-    avg->name = avgOldName;
-    // directions: the previous record and the difference were only for the picture; the
-    // list keeps AverageStandRemoved and the stand
-    if (direction){
-        QList<int> drop;
-        const int iDiff = m_surfaceManager->m_wavefronts.indexOf(diff);
-        const int iPrev = m_surfaceManager->m_wavefronts.indexOf(prev);
-        for (int i : {qMax(iDiff, iPrev), qMin(iDiff, iPrev)})
-            if (i >= 0)
-                drop << i;
-        m_surfaceManager->deleteWaveFronts(drop);
-    }
-
-    // 11. mark and click Average in the list
-    waitReady(30000);
-    activateWindow();
-    m_surfTools->clickRow(m_surfaceManager->m_wavefronts.indexOf(avg));
-    statusBar()->showMessage("Abracadabra: done, " + QString::number(number) + " saved");
-    if (!picOk || !zrnOk || accPdf.isEmpty() || !skipped.isEmpty())
-        QMessageBox::warning(this, title, report + (picOk ? QString() : "\n\nThe picture could not be saved.") +
-                             (accPdf.isEmpty() ? QString("\n\nAccuracy.pdf could not be saved.") : QString()) + skippedText);
-    else
-        showOk(QString("OK  %1: %2 averaged, %3 removed").arg(record).arg(made.size()).arg(removed) +
-               (reused ? QString(", %1 already processed").arg(reused) : QString()));
+    saveRecord(number, avg, direction,
+               QString("%1 interferograms, %2 far out removed, %3 averaged.")
+                   .arg(igrams.size() - skipped.size()).arg(removed).arg(made.size()),
+               (accPdf.isEmpty() ? QString("\n\nAccuracy.pdf could not be saved.") : QString()) + skippedText,
+               QString("OK  0%1: %2 averaged, %3 removed").arg(numberText).arg(made.size()).arg(removed) +
+                   (reused ? QString(", %1 already processed").arg(reused) : QString()));
 }
 
 void MainWindow::on_actionCamera_Calibration_triggered()
