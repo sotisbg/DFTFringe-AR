@@ -2193,21 +2193,38 @@ void MainWindow::abracadabraRun()
         return fi.birthTime().isValid() ? fi.birthTime() : fi.lastModified();
     };
     // The directions of a record are 45 deg apart and may start at any angle (90, 135 ...
-    // 0, 45): the first one is the angle whose neighbour 45 deg below is not taken, the
-    // next one goes on from it past 360.  4 or 8 of them make the record.
+    // 0, 45), going on past 360.  The first one is the angle after the widest gap round the
+    // circle (270, 315, 0, 90 -> 270; on a tie the smallest angle), the next one always
+    // goes on after the last one, a gap is not filled (0, 45, 90, 180 -> 225; asked
+    // 16.12.2026).  4 or 8 of them make the record.
     auto firstAngle = [](const QList<int> &done){
         QList<int> sorted = done;
         std::sort(sorted.begin(), sorted.end());
-        for (int a : sorted)
-            if (!done.contains((a + 315) % 360))
-                return a;
-        return sorted.isEmpty() ? 0 : sorted.first();     // all 8 taken
+        sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+        const int n = sorted.size();
+        if (n == 0)
+            return 0;
+        int best = -1, widest = 0;
+        for (int i = 0; i < n; ++i){
+            int gap = (sorted[(i + 1) % n] - sorted[i] + 360) % 360;
+            if (gap == 0)
+                gap = 360;                  // one direction only
+            if (gap >= widest){             // the last of equal gaps: it ends at the smallest angle
+                widest = gap;
+                best = i;
+            }
+        }
+        return widest <= 45 ? sorted.first()                 // all 8 taken
+                            : sorted[(best + 1) % n];
     };
     auto nextAngleOf = [&firstAngle](const QList<int> &done){
-        int a = firstAngle(done);
-        for (int k = 0; k < 8 && done.contains(a); ++k)
-            a = (a + 45) % 360;
-        return a;
+        if (done.isEmpty())
+            return 0;
+        const int first = firstAngle(done);
+        int lastOffset = 0;
+        for (int a : done)
+            lastOffset = qMax(lastOffset, (a - first + 360) % 360);
+        return (first + lastOffset + 45) % 360;
     };
     // the angles of record <num> as its folders on disk are now ("168-90" -> 90); with
     // processed only those with their <angle>.wft
