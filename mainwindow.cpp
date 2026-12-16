@@ -2009,6 +2009,31 @@ void MainWindow::abracadabraRun()
             zernEnables[z] = (z == 4 || z == 5 || z >= 9);
     };
 
+    // The directions of a record are 45 deg apart and may start at any angle (90, 135 ...
+    // 0, 45), going on past 360.  The first one is the angle after the widest gap round the
+    // circle (270, 315, 0, 90 -> 270; on a tie the smallest angle), the next one always
+    // goes on after the last one, a gap is not filled (0, 45, 90, 180 -> 225; asked
+    // 16.12.2026).  4 or 8 of them make the record.
+    auto firstAngle = [](const QList<int> &done){
+        QList<int> sorted = done;
+        std::sort(sorted.begin(), sorted.end());
+        sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+        const int n = sorted.size();
+        if (n == 0)
+            return 0;
+        int best = -1, widest = 0;
+        for (int i = 0; i < n; ++i){
+            int gap = (sorted[(i + 1) % n] - sorted[i] + 360) % 360;
+            if (gap == 0)
+                gap = 360;                  // one direction only
+            if (gap >= widest){             // the last of equal gaps: it ends at the smallest angle
+                widest = gap;
+                best = i;
+            }
+        }
+        return widest <= 45 ? sorted.first()                 // all 8 taken
+                            : sorted[(best + 1) % n];
+    };
     // stand removal over all directions of a record (their <angle>.wft), as the wizard does
     // it; the list keeps only the average with the stand removed and the map of the stand,
     // which is saved as AverageStandRemoved.wft.  nullptr when it failed (message shown).
@@ -2023,7 +2048,21 @@ void MainWindow::abracadabraRun()
         directions = rotations.size();
         define_input *page = new define_input(nullptr);
         page->showWork->setChecked(false);
-        AstigReportPdfName = mirrorDir.filePath("0" + numberText + " stand.pdf");
+        // 0N stand.pdf goes into the folder of the last direction by angle, counted from the
+        // first one (4-315; 4-135 for 180 ... 135), not into the mirror folder (asked 16.12.2026)
+        QList<int> angles;
+        for (int a = 0; a <= 315; a += 45)
+            if (QFile::exists(mirrorDir.filePath(QString("%1-%2/%2.wft").arg(numberText).arg(a))))
+                angles << a;
+        QString pdfDir = mirrorDir.absolutePath();
+        if (!angles.isEmpty()){
+            const int first = firstAngle(angles);
+            int lastOffset = 0;
+            for (int a : angles)
+                lastOffset = qMax(lastOffset, (a - first + 360) % 360);
+            pdfDir = mirrorDir.filePath(QString("%1-%2").arg(numberText).arg((first + lastOffset) % 360));
+        }
+        AstigReportPdfName = QDir(pdfDir).filePath("0" + numberText + " stand.pdf");
         progPrefix = QString("Record %1").arg(numberText);
         showProgress(QString("removing the stand (%1 directions)").arg(rotations.size()));
         const int beforeStand = m_surfaceManager->m_wavefronts.size();
@@ -2191,31 +2230,6 @@ void MainWindow::abracadabraRun()
     QMap<int, QList<int>> seriesAngles;   // records taken in directions: number -> angles done
     auto created = [](const QFileInfo &fi){
         return fi.birthTime().isValid() ? fi.birthTime() : fi.lastModified();
-    };
-    // The directions of a record are 45 deg apart and may start at any angle (90, 135 ...
-    // 0, 45), going on past 360.  The first one is the angle after the widest gap round the
-    // circle (270, 315, 0, 90 -> 270; on a tie the smallest angle), the next one always
-    // goes on after the last one, a gap is not filled (0, 45, 90, 180 -> 225; asked
-    // 16.12.2026).  4 or 8 of them make the record.
-    auto firstAngle = [](const QList<int> &done){
-        QList<int> sorted = done;
-        std::sort(sorted.begin(), sorted.end());
-        sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
-        const int n = sorted.size();
-        if (n == 0)
-            return 0;
-        int best = -1, widest = 0;
-        for (int i = 0; i < n; ++i){
-            int gap = (sorted[(i + 1) % n] - sorted[i] + 360) % 360;
-            if (gap == 0)
-                gap = 360;                  // one direction only
-            if (gap >= widest){             // the last of equal gaps: it ends at the smallest angle
-                widest = gap;
-                best = i;
-            }
-        }
-        return widest <= 45 ? sorted.first()                 // all 8 taken
-                            : sorted[(best + 1) % n];
     };
     auto nextAngleOf = [&firstAngle](const QList<int> &done){
         if (done.isEmpty())
