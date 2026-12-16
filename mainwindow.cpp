@@ -2344,12 +2344,36 @@ void MainWindow::abracadabraRun()
                                          .arg(sN).arg(empty.join(", ")));
                     return;
                 }
-                const QString q = QString("Record %1 is not saved yet (0%1.wft) and there is no folder with today's date in\n%2\n\n"
-                                          "Directions averaged already: %3\nDirections to process: %4\n\n"
-                                          "Process them, remove the stand and save the record 0%1 now?")
-                                  .arg(sN).arg(where, have.isEmpty() ? QString("none") : have.join(", "),
-                                               todo.isEmpty() ? QString("none") : todo.join(", "));
-                if (QMessageBox::question(this, title, q) == QMessageBox::Yes){
+                const QString head = QString("Record %1 is not saved yet (0%1.wft) and there is no folder with today's date in\n%2\n\n"
+                                             "Directions averaged already: %3\nDirections to process: %4\n\n")
+                                     .arg(sN).arg(where, have.isEmpty() ? QString("none") : have.join(", "),
+                                                  todo.isEmpty() ? QString("none") : todo.join(", "));
+                // 4 directions: as after a direction, 4 more may follow (asked 16.12.2026)
+                if (folders.size() == 4){
+                    const int first = firstAngle(folders);
+                    QStringList more;
+                    for (int k = 0; k < 4; ++k)
+                        more << QString::number((first + 180 + 45 * k) % 360);
+                    const auto r = QMessageBox::question(this, title, head +
+                        QString("Yes: %1remove the stand and save the record 0%2 now (4 directions).\n"
+                                "No: %3 4 more directions follow (%4).\nCancel: nothing.")
+                            .arg(todo.isEmpty() ? QString() : "process them, ", QString::number(sN),
+                                 todo.isEmpty() ? QString("nothing to process now,") : QString("process them only,"),
+                                 more.join(", ")),
+                        QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
+                    if (r == QMessageBox::Yes){
+                        m_abraQueue = pending;
+                        m_abraFinish = sN;
+                        m_abraStart = mirrorDir.absolutePath();
+                    }
+                    else if (r == QMessageBox::No){
+                        m_abraQueue = pending;
+                        m_abraFinish = -2;         // the record goes on: its directions do not ask again
+                    }
+                    return;
+                }
+                if (QMessageBox::question(this, title, head +
+                        QString("Process them, remove the stand and save the record 0%1 now?").arg(sN)) == QMessageBox::Yes){
                     m_abraQueue = pending;
                     m_abraFinish = sN;
                     m_abraStart = mirrorDir.absolutePath();
@@ -2696,8 +2720,9 @@ void MainWindow::abracadabraRun()
             showOk(QString("OK  %1/%2.wft: %3 averaged, %4 removed").arg(dirName, angleText)
                    .arg(made.size()).arg(removed) +
                    (reused ? QString(", %1 already processed").arg(reused) : QString()));
-        // finishing a record: the stand and 0N come after its last direction (the wrapper)
-        if (m_abraFinish >= 0)
+        // finishing a record: the stand and 0N come after its last direction (the wrapper);
+        // -2: it was answered already that 4 more directions follow
+        if (m_abraFinish != -1)
             return;
 
         // the last direction: 8 directions end the record; after 4 ask whether 4 more follow
