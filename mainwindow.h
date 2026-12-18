@@ -313,6 +313,9 @@ private:
     QString m_abraStart;           // the folder to start from instead of the current wave front
     bool m_abraBatch = false;      // working the queue: do not look for unprocessed folders again
     int m_abraFinish = -1;         // finishing record N (no new date folder): the queue, then the stand and 0N; -2: the record goes on (4 more follow)
+    QString m_abraLastDir;         // the direction folder the last run saved its <angle>.wft in (Directions)
+    QString abraNextFolder(const QDir &mirror, int num);
+    bool abraWaitQuiet(const QString &dirPath);
     void selectTool(const QString & tabName);
     void setCurrentFile(const QString &fileName);
     void updateRecentFileActions();
