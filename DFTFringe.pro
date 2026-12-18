@@ -262,6 +262,7 @@ SOURCES += SingleApplication/singleapplication.cpp \
     surfacemanager.cpp \
     standfit.cpp \
     igramaccuracy.cpp \
+    escapecancel.cpp \
     wavefrontloaderworker.cpp \
     transformwavefrontdlg.cpp \
     unwraperrorsview.cpp \
@@ -391,6 +392,7 @@ HEADERS += bezier/bezier.h \
     surfacemanager.h \
     standfit.h \
     igramaccuracy.h \
+    escapecancel.h \
     wavefrontloaderworker.h \
     transformwavefrontdlg.h \
     unwraperrorsview.h \

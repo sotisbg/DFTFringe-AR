@@ -28,6 +28,7 @@
 #include <QDateTime>
 #include <QtCore>
 #include <qtconcurrentrun.h>
+#include "escapecancel.h"
 #include <qtconcurrentrun.h>
 #include "zernikes.h"
 #include "zernikeprocess.h"
@@ -164,6 +165,11 @@ MainWindow::MainWindow(QWidget *parent) :
         progAct->setVisible(false);
         ui->toolBar->insertWidget(ui->actionAbracadabra, dirs);
     }
+
+    // Escape stops a long process after its current step (EscapeCancel)
+    connect(EscapeCancel::instance(), &EscapeCancel::escapePressed, this, [this](){
+        statusBar()->showMessage("Escape: stopping after the current step ...");
+    });
 
     ui->SelectOutSideOutline->setChecked(true);
     setCentralWidget(ui->tabWidget);
@@ -507,6 +513,7 @@ QString MainWindow::getCurrentHotKeyHelp() const {
 int showmem(const QString &t);
 void MainWindow::openWaveFrontonInit(QStringList args){
     QProgressDialog pd("    Loading wavefronts in progress.", "Cancel", 0, 100);
+    EscapeCancel::Busy escBusy;     // Escape stops it also when the dialog has no focus
     pd.setRange(0, args.size());
     if (args.length()> 0)
         pd.show();
@@ -522,7 +529,7 @@ void MainWindow::openWaveFrontonInit(QStringList args){
 //               break;
 //        }
         qApp->processEvents();
-        if (pd.wasCanceled())
+        if (pd.wasCanceled() || EscapeCancel::requested())
             break;
 
         if (arg.endsWith(".wft", Qt::CaseInsensitive) || arg.endsWith(".npz",Qt::CaseInsensitive)){
@@ -1345,9 +1352,14 @@ void MainWindow::batchProcess(QStringList fileList){
     int ndx = 0;
     int cnt = 0;
     int width, height;
+    EscapeCancel::Busy escBusy;     // Escape stops the batch after the current interferogram
     foreach(QString fn, fileList){
 
         QApplication::processEvents();
+        if (EscapeCancel::requested()){
+            statusBar()->showMessage("Batch stopped (Escape)");
+            break;
+        }
         batchWiz->select(ndx++);
         int mem = showmem("batch loop++++++++++++++++++++++++++++++");
         if (mem < memThreshold){
@@ -1372,7 +1384,7 @@ void MainWindow::batchProcess(QStringList fileList){
         ui->SelectOutSideOutline->setChecked(true);
         if (!batchIgramWizard::autoCb->isChecked()){
             QApplication::restoreOverrideCursor();
-            while (m_inBatch && !m_OutlineDoneInBatch && !m_skipItem) {
+            while (m_inBatch && !m_OutlineDoneInBatch && !m_skipItem && !EscapeCancel::requested()) {
                 QApplication::processEvents();
             }
             QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -1382,7 +1394,7 @@ void MainWindow::batchProcess(QStringList fileList){
             m_skipItem = false;
             continue;
         }
-        if (!m_inBatch)
+        if (!m_inBatch || EscapeCancel::requested())
             break;
 
         m_igramArea->nextStep();
@@ -1392,7 +1404,7 @@ void MainWindow::batchProcess(QStringList fileList){
         m_batchMakeSurfaceReady = false;
         if (!batchIgramWizard::autoCb->isChecked() && !m_skipItem){
             QApplication::restoreOverrideCursor();
-            while (m_inBatch && !m_batchMakeSurfaceReady && !m_skipItem) {
+            while (m_inBatch && !m_batchMakeSurfaceReady && !m_skipItem && !EscapeCancel::requested()) {
                 QApplication::processEvents();
             }
             QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -1402,7 +1414,7 @@ void MainWindow::batchProcess(QStringList fileList){
             ++cnt;
             continue;
         }
-        if (!m_inBatch)
+        if (!m_inBatch || EscapeCancel::requested())
             break;
 
         ui->tabWidget->setCurrentIndex(2);
@@ -1785,9 +1797,23 @@ void MainWindow::on_actionAbracadabra_triggered()
     m_abraStart.clear();
     m_abraBatch = m_abraThenDate = false;
     m_abraFinish = -1;
+    // Escape stops it after the current interferogram (the one FFT that runs ends first);
+    // the message comes when it has stopped, before Busy ends (reverse order)
+    EscapeCancel::Busy busy;
+    struct StoppedMessage {
+        MainWindow *w;
+        ~StoppedMessage(){
+            if (!EscapeCancel::requested())
+                return;
+            w->statusBar()->showMessage("Abracadabra: stopped (Escape)");
+            QMessageBox::information(w, "Abracadabra",
+                "Abracadabra stopped (Escape).\n\nThe wave fronts made so far stay in the list. "
+                "A folder renamed already keeps its new name; the next Abracadabra goes on with it.");
+        }
+    } stoppedMessage{this};
 
     abracadabraRun();
-    if (m_abraQueue.isEmpty() && m_abraFinish < 0)
+    if (EscapeCancel::requested() || (m_abraQueue.isEmpty() && m_abraFinish < 0))
         return;
 
     m_abraBatch = true;
@@ -1814,8 +1840,8 @@ void MainWindow::on_actionAbracadabra_triggered()
         QApplication::processEvents();
     };
     for (const QString &dir : queue){
-        if (recordDone())
-            return;                     // the record was finished (4 directions)
+        if (EscapeCancel::requested() || recordDone())
+            return;                     // stopped, or the record was finished (4 directions)
         dropPrevious();
         before = m_surfaceManager->m_wavefronts.size();
         const QString angle = numberAngle.match(QFileInfo(dir).fileName()).captured(2);
@@ -1825,6 +1851,8 @@ void MainWindow::on_actionAbracadabra_triggered()
             return;                     // it stopped; its message has been shown
     }
     m_abraForced.clear();
+    if (EscapeCancel::requested())
+        return;
     if (finish >= 0){
         // all directions have their <angle>.wft: the stand and the record 0N (m_abraStart and
         // m_abraFinish tell abracadabraRun() to do only that)
@@ -2217,7 +2245,7 @@ void MainWindow::abracadabraRun()
         const QString numberText = QString::number(m_abraFinish);
         int directions = 0;
         wavefront *avg = removeStand(numberText, directions);
-        if (avg == nullptr)
+        if (avg == nullptr || EscapeCancel::requested())
             return;
         saveRecord(m_abraFinish, avg, true,
                    QString("Record %1: the stand removed from %2 directions.").arg(numberText).arg(directions),
@@ -2629,6 +2657,8 @@ void MainWindow::abracadabraRun()
         return !a.isEmpty() && QDir::cleanPath(a).compare(QDir::cleanPath(b), Qt::CaseInsensitive) == 0;
     };
     for (const QString &fn : igrams){
+        if (EscapeCancel::requested())
+            break;                      // Escape: the message comes from the button (Busy)
         showProgress(QString("%1 / %2 interferograms").arg(n + 1).arg(igrams.size()));
         // already processed (loaded in the program from this very interferogram): do not make it again
         wavefront *existing = nullptr;
@@ -2672,6 +2702,8 @@ void MainWindow::abracadabraRun()
         made << m_surfaceManager->m_wavefronts.back();
     }
     waitReady(60000);
+    if (EscapeCancel::requested())
+        return;
     // in the order they were made in (reused ones are older), as Accuracy expects
     std::sort(made.begin(), made.end(), [this](wavefront *a, wavefront *b){
         return m_surfaceManager->m_wavefronts.indexOf(a) < m_surfaceManager->m_wavefronts.indexOf(b);
@@ -2689,11 +2721,15 @@ void MainWindow::abracadabraRun()
     int removed = 0;
     QString err;
     if (!m_surfaceManager->cleanByAccuracy(made, removed, err)){
+        if (EscapeCancel::requested())
+            return;
         QMessageBox::warning(this, title, "Accuracy stopped: " + err + skippedText);
         return;
     }
     // the last Accuracy (no red points) as Accuracy.pdf in the folder of the interferograms
     const QString accPdf = m_surfaceManager->writeAccuracyPdf(made, igramDir);
+    if (EscapeCancel::requested())
+        return;
 
     // 6. mark the rest and average them
     QList<int> idx;
@@ -2709,6 +2745,8 @@ void MainWindow::abracadabraRun()
         return;
     }
     waitReady(60000);
+    if (EscapeCancel::requested())
+        return;
     wavefront *avg = m_surfaceManager->m_wavefronts.back();
 
     // one direction of a record ("186-45"): the wave front goes into its own folder as
@@ -2757,7 +2795,7 @@ void MainWindow::abracadabraRun()
                                "No: 4 more directions follow (%3).")
                            .arg(four.join(", "), numberText, more.join(", "))) == QMessageBox::Yes;
         }
-        if (!last)
+        if (!last || EscapeCancel::requested())
             return;
 
         // stand removal over all directions of this record, as the wizard does it;
@@ -2765,7 +2803,7 @@ void MainWindow::abracadabraRun()
         // the user's own enables come back at the very end
         int directions = 0;
         avg = removeStand(numberText, directions);
-        if (avg == nullptr)
+        if (avg == nullptr || EscapeCancel::requested())
             return;
         // ... and on to the record 0N.wft / .zrn / .jpg below
     }
@@ -2933,6 +2971,7 @@ void MainWindow::on_actionCreate_Movie_of_wavefronts_triggered()
     QStringList fileNames = SelectWaveFrontFiles();
     this->setCursor(Qt::WaitCursor);
     QProgressDialog pd("    Loading wavefronts in PRogress.", "Cancel", 0, 100);
+    EscapeCancel::Busy escBusy;
     pd.setRange(0, fileNames.size());
     if (fileNames.length()> 0)
         pd.show();
@@ -2999,7 +3038,7 @@ void MainWindow::on_actionCreate_Movie_of_wavefronts_triggered()
 
                 QApplication::processEvents();
 
-                if (pd.wasCanceled())
+                if (pd.wasCanceled() || EscapeCancel::requested())
                     break;
 
 

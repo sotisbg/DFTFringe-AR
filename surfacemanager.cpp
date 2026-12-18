@@ -15,6 +15,7 @@
 ** along with DFTFringe.  If not, see <http://www.gnu.org/licenses/>.
 
 ****************************************************************************/
+#include "escapecancel.h"
 #include "surfacemanager.h"
 #include "spdlog/spdlog.h"
 #include <limits>
@@ -2004,6 +2005,10 @@ QString SurfaceManager::writeAccuracyPdf(const QList<wavefront *> &wfs, const QS
 bool SurfaceManager::cleanByAccuracy(QList<wavefront *> &wfs, int &removed, QString &error){
     removed = 0;
     for (int pass = 0; pass < 100; ++pass){
+        if (EscapeCancel::requested()){
+            error = tr("Stopped (Escape).");
+            return false;
+        }
         if (wfs.size() < 4){
             error = tr("Only %1 wave fronts left, Accuracy needs at least four.").arg(wfs.size());
             return false;

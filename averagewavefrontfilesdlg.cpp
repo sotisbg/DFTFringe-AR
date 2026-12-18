@@ -7,6 +7,7 @@
 #include "rejectedwavefrontsdlg.h"
 #include <QFileInfo>
 #include "utils.h"
+#include "escapecancel.h"
 #include <opencv2/imgproc.hpp>
 
 void showData(const std::string &txt, cv::Mat mat, bool useLog);
@@ -42,6 +43,10 @@ void averageWaveFrontFilesDlg::on_process_clicked()
 {
     bool first = true;
     abort = false;
+    // Escape stops the average here (not closing the dialog while it runs)
+    EscapeCancel::Busy escBusy;
+    setProperty("escapeCancel", true);
+    struct PropertyBack { QObject *o; ~PropertyBack(){ o->setProperty("escapeCancel", false); } } propertyBack{this};
     QStringList rejects;
     int count = ui->fileList->count();
     if (count == 0)
@@ -54,6 +59,8 @@ void averageWaveFrontFilesDlg::on_process_clicked()
     int total = 0;
     for(int i = 0; i < count; ++i)
     {
+        if (EscapeCancel::requested())
+            abort = true;
         if (abort)
             break;
         QListWidgetItem* item = ui->fileList->item(i);
