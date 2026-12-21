@@ -149,7 +149,7 @@ MainWindow::MainWindow(QWidget *parent) :
                          "from it past 360 (187-135 ... 187-315, 187-0, 187-45).\n"
                          "Direction folders taken and renamed but not processed yet (no <angle>.wft) are found\n"
                          "and, after a question, processed one by one; a new date folder next to them comes last.\n"
-                         "A direction taken while Abracadabra works is offered next with a question (Yes goes on).\n"
+                         "A direction taken while Abracadabra works is processed next; a new date folder after a question.\n"
                          "Each direction is saved in its own folder as <angle>.wft.  After the last one the\n"
                          "stand is removed and the record is saved as 0187.wft / .zrn / .jpg as usual.");
         dirs->setStyleSheet("QCheckBox { font: bold 12px; padding: 0 6px; }");
@@ -1898,19 +1898,20 @@ void MainWindow::on_actionAbracadabra_triggered()
         const QString next = abraNextFolder(mirror, num);
         if (next.isEmpty())
             break;
-        // asked 21.12.2026: not automatically - the user says whether to go on with it
+        // asked 21.12.2026: a date folder is taken only after a question; a direction of the
+        // record renamed by hand ("187-90" without 90.wft) is processed without one
         {
             const QString name = QFileInfo(next).fileName();
-            const bool isDirection = numberAngle.match(name).hasMatch();
-            statusBar()->showMessage("Abracadabra: new folder " + name);
-            const auto answer = QMessageBox::question(this, "Abracadabra",
-                QString("Direction %1 is done.\n\nA new %2 was found:\n%3\n\n"
-                        "Go on with it as the next direction?")
-                    .arg(last.fileName(), isDirection ? "direction" : "folder", name),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
-            if (answer != QMessageBox::Yes){
-                statusBar()->showMessage("Abracadabra: stopped before " + name);
-                break;
+            if (!numberAngle.match(name).hasMatch()){
+                statusBar()->showMessage("Abracadabra: new folder " + name);
+                const auto answer = QMessageBox::question(this, "Abracadabra",
+                    QString("Direction %1 is done.\n\nA new folder was found:\n%2\n\n"
+                            "Go on with it as the next direction?").arg(last.fileName(), name),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+                if (answer != QMessageBox::Yes){
+                    statusBar()->showMessage("Abracadabra: stopped before " + name);
+                    break;
+                }
             }
         }
         if (!abraWaitQuiet(next) || EscapeCancel::requested())
