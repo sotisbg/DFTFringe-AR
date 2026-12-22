@@ -149,7 +149,7 @@ MainWindow::MainWindow(QWidget *parent) :
                          "from it past 360 (187-135 ... 187-315, 187-0, 187-45).\n"
                          "Direction folders taken and renamed but not processed yet (no <angle>.wft) are found\n"
                          "and, after a question, processed one by one; a new date folder next to them comes last.\n"
-                         "A direction taken while Abracadabra works is processed next; a new date folder after a question.\n"
+                         "A direction renamed by hand while Abracadabra works is processed next; a new date folder waits for the next press.\n"
                          "Each direction is saved in its own folder as <angle>.wft.  After the last one the\n"
                          "stand is removed and the record is saved as 0187.wft / .zrn / .jpg as usual.");
         dirs->setStyleSheet("QCheckBox { font: bold 12px; padding: 0 6px; }");
@@ -1880,9 +1880,9 @@ void MainWindow::on_actionAbracadabra_triggered()
 
     // Directions on: a direction taken while Abracadabra was working (asked 18.12.2026) is not
     // left for the next press.  After each direction saved (m_abraLastDir) the mirror folder is
-    // looked at again: a direction of the record renamed by hand and not processed ("187-45"
-    // without 45.wft) first, else a date folder (the oldest first), which abracadabraRun()
-    // renames to the next direction.  A folder in which pictures still come in is waited for.
+    // looked at again for a direction of the record renamed by hand and not processed ("187-45"
+    // without 45.wft).  A date folder is not taken here (asked 22.12.2026).  A folder in which
+    // pictures still come in is waited for.
     // A plain number ("188") stays a record of its own and is not taken here.
     if (!QSettings().value("abracadabra directions", false).toBool())
         return;
@@ -1898,31 +1898,11 @@ void MainWindow::on_actionAbracadabra_triggered()
         const QString next = abraNextFolder(mirror, num);
         if (next.isEmpty())
             break;
-        // asked 21.12.2026: a date folder is taken only after a question; a direction of the
-        // record renamed by hand ("187-90" without 90.wft) is processed without one
-        {
-            const QString name = QFileInfo(next).fileName();
-            if (!numberAngle.match(name).hasMatch()){
-                statusBar()->showMessage("Abracadabra: new folder " + name);
-                // asked 22.12.2026: the space bar takes the pictures with the camera, so it must
-                // not answer here - the buttons take no focus; Enter (default Yes), Esc (No) or
-                // the mouse answer
-                QMessageBox box(QMessageBox::Question, "Abracadabra",
-                    QString("Direction %1 is done.\n\nA new folder was found:\n%2\n\n"
-                            "Go on with it as the next direction?\n\n"
-                            "(Enter = Yes, Esc = No)").arg(last.fileName(), name),
-                    QMessageBox::Yes | QMessageBox::No, this);
-                box.setDefaultButton(QMessageBox::Yes);
-                box.setEscapeButton(QMessageBox::No);
-                for (QAbstractButton *b : box.buttons())
-                    b->setFocusPolicy(Qt::NoFocus);
-                box.exec();
-                if (box.clickedButton() != box.button(QMessageBox::Yes)){
-                    statusBar()->showMessage("Abracadabra: stopped before " + name);
-                    break;
-                }
-            }
-        }
+        // asked 22.12.2026: a date folder that appeared while Abracadabra worked is not looked at
+        // and not renamed any more (it stays for the next press, as before 18.12.2026); only a
+        // direction of the record renamed by hand ("187-90" without 90.wft) is processed next
+        if (!numberAngle.match(QFileInfo(next).fileName()).hasMatch())
+            break;
         if (!abraWaitQuiet(next) || EscapeCancel::requested())
             break;
         if (abraRecordDone(mirror, num) || !QFileInfo(next).isDir())
