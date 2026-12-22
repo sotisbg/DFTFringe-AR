@@ -1904,11 +1904,20 @@ void MainWindow::on_actionAbracadabra_triggered()
             const QString name = QFileInfo(next).fileName();
             if (!numberAngle.match(name).hasMatch()){
                 statusBar()->showMessage("Abracadabra: new folder " + name);
-                const auto answer = QMessageBox::question(this, "Abracadabra",
+                // asked 22.12.2026: the space bar takes the pictures with the camera, so it must
+                // not answer here - the buttons take no focus; Enter (default Yes), Esc (No) or
+                // the mouse answer
+                QMessageBox box(QMessageBox::Question, "Abracadabra",
                     QString("Direction %1 is done.\n\nA new folder was found:\n%2\n\n"
-                            "Go on with it as the next direction?").arg(last.fileName(), name),
-                    QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
-                if (answer != QMessageBox::Yes){
+                            "Go on with it as the next direction?\n\n"
+                            "(Enter = Yes, Esc = No)").arg(last.fileName(), name),
+                    QMessageBox::Yes | QMessageBox::No, this);
+                box.setDefaultButton(QMessageBox::Yes);
+                box.setEscapeButton(QMessageBox::No);
+                for (QAbstractButton *b : box.buttons())
+                    b->setFocusPolicy(Qt::NoFocus);
+                box.exec();
+                if (box.clickedButton() != box.button(QMessageBox::Yes)){
                     statusBar()->showMessage("Abracadabra: stopped before " + name);
                     break;
                 }

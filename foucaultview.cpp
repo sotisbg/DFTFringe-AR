@@ -40,7 +40,7 @@ foucaultView::foucaultView(QWidget *parent, SurfaceManager *sm) :
     ui->autocollimation->setChecked(true);
     ui->h1x->setChecked(true);
     heightMultiply = 1;
-    ui->slitWidthSb->setValue(0.003);
+    ui->slitWidthSb->setValue(0.001);
     ui->nullPb->setEnabled(ui->autocollimation->isChecked());
     // AR: the 70% zone button works out the knife from the geometry of a
     // paraboloid at ROC; in auto collimation the Null button is the one to use.
@@ -331,7 +331,7 @@ void foucaultView::setSurface(wavefront *wf){
         ui->autocollimation->setChecked(true);
         ui->h1x->setChecked(true);
         heightMultiply = 1;
-        ui->slitWidthSb->setValue(ui->useMM->isChecked() ? 0.003 * 25.4 : 0.003);
+        ui->slitWidthSb->setValue(ui->useMM->isChecked() ? 0.001 * 25.4 : 0.001);
         ui->nullPb->setEnabled(true);
         ui->pushButton->setEnabled(false);   // 70% zone: not in auto collimation
         ui->clearCenterCb->setChecked(true);
