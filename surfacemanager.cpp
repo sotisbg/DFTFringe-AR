@@ -3929,8 +3929,8 @@ void SurfaceManager::computeStandAstig(define_input *wizPage, QList<rotationDef 
             noiseAngles.push_back(list[i]->angle);
         }
         QStringList dropped = droppedRotations.split(" ", Qt::SkipEmptyParts);
-        // Abracadabra works without Z8, the report is made with the user's own terms: the
-        // noise (kept in the .wft) is worked out for those, or the two never agree
+        // Abracadabra may work without Z8; the noise for the report (kept in the .wft) is
+        // worked out for the terms it hands over in m_noiseEnables: the user's, with Z8
         const std::vector<bool> workEnables = zernEnables;
         if (m_noiseEnables.size() == zernEnables.size())
             zernEnables = m_noiseEnables;

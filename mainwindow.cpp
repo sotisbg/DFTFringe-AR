@@ -2156,8 +2156,9 @@ void MainWindow::abracadabraRun()
     };
 
     // A direction is worked with the terms of "Enable All" (astigmatism, trefoil and up)
-    // but without Z8, and so are the average of the directions and the record 0N; the
-    // user's own enables come back when Abracadabra is done, also on an early return.
+    // and Z8 only if the user has it checked, and so are the average of the directions and
+    // the record 0N; the user's own enables come back when Abracadabra is done, also on an
+    // early return.  The noise for the report is always with Z8 (removeStand).
     struct EnablesBack {
         std::vector<bool> saved;
         SurfaceManager *sm;
@@ -2173,9 +2174,9 @@ void MainWindow::abracadabraRun()
         ~EnablesBack(){ restore(true); }
     };
     const std::vector<bool> userEnables = zernEnables;   // before directionEnables()
-    auto directionEnables = [](){
+    auto directionEnables = [&userEnables](){
         for (size_t z = 0; z < zernEnables.size(); ++z)
-            zernEnables[z] = (z == 4 || z == 5 || z >= 9);
+            zernEnables[z] = (z == 4 || z == 5 || z >= 9 || (z == 8 && userEnables[z]));
     };
 
     // The directions of a record are 45 deg apart and may start at any angle (90, 135 ...
@@ -2237,7 +2238,10 @@ void MainWindow::abracadabraRun()
         const int beforeStand = m_surfaceManager->m_wavefronts.size();
         m_surfaceManager->m_askUnbalancedRotations = false;   // 4 directions 45 deg apart leave coma unbalanced; the PDF says so
         m_surfaceManager->m_standRemoved = nullptr;
-        m_surfaceManager->m_noiseEnables = userEnables;       // the noise for the report, asked 23.12.2026
+        // the noise for the report: the user's terms, always with Z8 (asked 23.12.2026)
+        m_surfaceManager->m_noiseEnables = userEnables;
+        if (m_surfaceManager->m_noiseEnables.size() > 8)
+            m_surfaceManager->m_noiseEnables[8] = true;
         m_surfaceManager->computeStandAstig(page, rotations);
         m_surfaceManager->m_noiseEnables.clear();
         m_surfaceManager->m_askUnbalancedRotations = true;
@@ -2784,7 +2788,7 @@ void MainWindow::abracadabraRun()
     const QString igramDir = inPlace ? dateDir.absoluteFilePath() : mirrorDir.filePath(folderName);
     const QStringList igrams = listIgrams(igramDir);
 
-    // a direction: "Enable All" without Z8 (EnablesBack above)
+    // a direction: "Enable All", Z8 as the user has it (EnablesBack above)
     EnablesBack enablesBack{zernEnables, m_surfaceManager, false};
     if (direction){
         enablesBack.active = true;
@@ -2943,7 +2947,7 @@ void MainWindow::abracadabraRun()
             return;
 
         // stand removal over all directions of this record, as the wizard does it;
-        // the average of the directions and the record 0N keep "Enable All" without Z8,
+        // the average of the directions and the record 0N keep "Enable All", Z8 as checked,
         // the user's own enables come back at the very end
         int directions = 0;
         avg = removeStand(numberText, directions);
