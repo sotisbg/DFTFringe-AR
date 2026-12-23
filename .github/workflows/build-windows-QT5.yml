@@ -3,6 +3,11 @@ on:
   push:
     branches:
       - master
+    # notes only: nothing to compile (not **.md: liveViewHelp.md is built into the program)
+    paths-ignore:
+      - 'CLAUDE.md'
+      - 'README.md'
+      - 'docs/**'
     # no tags here: a v* tag runs make-release, which calls this workflow
     # (workflow_call); a second run of its own on the tag was a duplicate
   pull_request:
