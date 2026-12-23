@@ -54,6 +54,7 @@ class SurfaceManager : public QObject
     Q_OBJECT
 public:
     bool m_askUnbalancedRotations = true;   // computeStandAstig asks before going on with a poor angle set
+    std::vector<bool> m_noiseEnables;       // the terms computeStandAstig works out the noise for; empty: zernEnables
 
     static SurfaceManager *get_instance(QObject *parent = 0, surfaceAnalysisTools *tools = 0,
                                         ProfilePlot *profilePlot = 0, contourView *contourPlot = 0,

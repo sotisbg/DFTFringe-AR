@@ -2172,6 +2172,7 @@ void MainWindow::abracadabraRun()
         }
         ~EnablesBack(){ restore(true); }
     };
+    const std::vector<bool> userEnables = zernEnables;   // before directionEnables()
     auto directionEnables = [](){
         for (size_t z = 0; z < zernEnables.size(); ++z)
             zernEnables[z] = (z == 4 || z == 5 || z >= 9);
@@ -2236,7 +2237,9 @@ void MainWindow::abracadabraRun()
         const int beforeStand = m_surfaceManager->m_wavefronts.size();
         m_surfaceManager->m_askUnbalancedRotations = false;   // 4 directions 45 deg apart leave coma unbalanced; the PDF says so
         m_surfaceManager->m_standRemoved = nullptr;
+        m_surfaceManager->m_noiseEnables = userEnables;       // the noise for the report, asked 23.12.2026
         m_surfaceManager->computeStandAstig(page, rotations);
+        m_surfaceManager->m_noiseEnables.clear();
         m_surfaceManager->m_askUnbalancedRotations = true;
         delete page;
         qDeleteAll(rotations);
